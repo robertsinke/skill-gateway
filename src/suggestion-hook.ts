@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
-import { explicitSkillPrompt } from "../bb-plugin/skill-mention.ts";
+import { explicitSkillPrompt } from "./explicit-skill-prompt.ts";
 import { sessionId } from "./query-log.ts";
 import { relevanceText } from "./relevance-text.ts";
 import { selectSkill, type SelectResult } from "./select.ts";

@@ -55,7 +55,9 @@ Pi now uses the [original Jev skill-suggestion trial](docs/jev-skill-suggestion-
 
 Selection can live in BB instead of the harness: the [BB plugin](bb-plugin/) owns the decision, and a host adapter keeps its provider's skill roster and passes on one ignorable tag. Today the adapter is Pi (`--jev-via-bb`), which covers Codex models and Cursor ACP because both run through Pi.
 
-The flow is one request per user message: Pi posts the prompt to `POST /api/v1/plugins/skill-gateway/http/select`, the plugin runs `dist/select.js` on the BB server, and the gateway searches the manager library and asks Jev for one skill or none. The adapter leaves Pi's native skill roster in place. A failed lookup adds no tag.
+The flow is one request per user message: Pi posts the prompt to `POST /api/v1/plugins/skill-gateway/http/select`, the plugin runs `dist/select.js` on the BB server, and the gateway calls `suggest_skills` on the Inhouse skills MCP. It injects the first suggestion as one advisory tag and lists other suggestions in the result reason. The adapter leaves Pi's native skill roster in place. On missing credentials, network errors, HTTP errors, invalid responses, or timeout, local BM25 ranks the manager library without TypeSafe. A valid empty response adds no tag. The prompt is sent to the MCP service.
+
+The selector reads `~/.config/skills-mcp/api_key` and `~/.config/skills-mcp/cf_access` (header lines, environment assignments, or two unlabeled lines). `SKILLS_MCP_URL` overrides `https://skills.inhouse.works/mcp`. The call has a seven-second total timeout. Explicit skill mentions bypass selection.
 
 ```sh
 npm run build:ui:bb                              # dashboard built for the plugin route

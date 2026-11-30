@@ -1,4 +1,5 @@
-export { explicitSkillPrompt, SKILL_MENTION_MARKER } from "../src/explicit-skill-prompt.ts";
+import { SKILL_MENTION_MARKER } from "./explicit-skill-prompt.ts";
+export { explicitSkillPrompt, SKILL_MENTION_MARKER } from "./explicit-skill-prompt.ts";
 
 export type GatewayToolResult = {
   isError?: boolean;
