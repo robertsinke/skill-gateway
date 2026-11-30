@@ -1,7 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { JevSkillSuggestion, JEV_UPSTREAM_DEFAULTS, JEV_UPSTREAM_POLICY, type FileSkill, type JevSuggestion } from "./jev-skill-suggestion.ts";
-import { readTypeSafeKey } from "./secrets.ts";
+import type { JevSuggestion } from "./jev-skill-suggestion.ts";
+import { readCredentials, suggestSkills, type Credentials } from "./skills-mcp.ts";
+import { rank } from "./rank.ts";
+import { relevanceText } from "./relevance-text.ts";
+import { explicitSkillPrompt } from "./explicit-skill-prompt.ts";
 import { DEFAULT_ROOT, GATEWAY_LIBRARY, loadMerged } from "./search.ts";
 import { appendUsageEvent, promptDigest } from "./usage-events.ts";
 
@@ -10,7 +13,7 @@ import { appendUsageEvent, promptDigest } from "./usage-events.ts";
  *
  * BB owns the decision and calls this through the plugin. The returned context
  * is one ignorable relevance tag, or empty when lookup fails. The host keeps
- * its skill roster. Every host runs the same Jev selection.
+ * its skill roster. Inhouse MCP selects first; local BM25 handles failures.
  */
 export type SelectRequest = {
   prompt: string;
@@ -49,7 +52,7 @@ export type SelectResult = {
 };
 
 export type SelectDependencies = {
-  apiKey?: string | null;
+  credentials?: Credentials | null;
   fetcher?: typeof fetch;
   /** Tests and embedding hosts disable the ledger row; the default records it. */
   record?: boolean;
@@ -89,83 +92,33 @@ export async function selectSkill(
   request: SelectRequest,
   dependencies: SelectDependencies = {},
 ): Promise<SelectResult> {
-  const roster: FileSkill[] = (request.roster ?? dependencies.roster ?? libraryRoster(request.root)).map(
-    (skill) => ({
-      name: skill.name,
-      description: skill.description ?? "",
-      filePath: skill.filePath,
-      ...(skill.disableModelInvocation ? { disableModelInvocation: true } : {}),
-    }),
-  );
-  let apiKey = dependencies.apiKey;
-  if (apiKey === undefined) {
+  const started = Date.now();
+  const roster = (request.roster ?? dependencies.roster ?? libraryRoster(request.root)).filter((skill) => !skill.disableModelInvocation);
+  const candidates = roster.map((skill) => skill.name);
+  let names: string[] = [];
+  let reason = "explicit skill mention";
+  if (!explicitSkillPrompt(request.prompt)) {
     try {
-      apiKey = readTypeSafeKey();
+      const credentials = dependencies.credentials === undefined ? readCredentials() : dependencies.credentials;
+      if (!credentials) throw new Error("missing credentials");
+      names = await suggestSkills(request.prompt, credentials, dependencies.fetcher);
+      const disabled = new Set((request.roster ?? dependencies.roster ?? []).filter((skill) => skill.disableModelInvocation).map((skill) => skill.name));
+      names = names.filter((name) => !disabled.has(name));
+      reason = "Inhouse skills MCP";
     } catch {
-      apiKey = null;
+      names = rank(request.prompt, roster.map((skill) => ({ name: skill.name, description: skill.description ?? "", path: skill.filePath })), 3).map((hit) => hit.document.name);
+      reason = "local BM25 fallback";
     }
   }
-  const chooser = new JevSkillSuggestion({
-    allowSkillExcerpts: true,
-    apiKey,
-    ...(dependencies.fetcher ? { fetcher: dependencies.fetcher } : {}),
-  });
-  const suggestion = await chooser.suggest(request.prompt, roster, request.cwd ?? process.cwd());
-  if (dependencies.record !== false) record(request, suggestion, roster.map((skill) => skill.name));
-  return {
-    name: suggestion.name,
-    context: suggestion.context,
-    reason: suggestion.reason,
-    inline: suggestion.inline,
-    latency_ms: suggestion.latency_ms,
-    candidates: roster.map((skill) => skill.name),
-    requests: suggestion.requests,
-  };
-}
-
-/**
- * One ledger row per selection, whichever host asked. The dashboard reads
- * these back; a failure here never changes the decision.
- */
-function record(request: SelectRequest, suggestion: JevSuggestion, candidates: string[]): void {
-  const status = candidates.length === 0 ? "no_candidates" : !suggestion.wide ? "error" : suggestion.name ? "pass" : "reject";
-  const injected = suggestion.name ? [suggestion.name] : [];
-  const reported = suggestion.requests.length > 0 && suggestion.requests.every((entry) => entry.input_tokens !== null);
-  const tokens = suggestion.requests.reduce((sum, entry) => sum + (entry.input_tokens ?? entry.estimated_input_tokens), 0);
-  try {
-    appendUsageEvent({
-      event_type: "gate_decision",
-      platform: request.platform ?? "unknown",
-      session_id: request.sessionId ?? null,
-      thread_id: request.threadId ?? null,
-      turn_id: null,
-      runtime_policy: JEV_UPSTREAM_POLICY,
-      prompt_sha256: promptDigest(request.prompt),
-      candidate_names: candidates,
-      gate_status: status,
-      gate_model: suggestion.wide ? "jev-latest" : null,
-      probability: suggestion.wide?.gate ?? null,
-      threshold: JEV_UPSTREAM_DEFAULTS.gateThreshold,
-      injected_skill_names: injected,
-      injection_kind: suggestion.name ? "advisory_tag" : "none",
-      request_attempted: suggestion.requests.length > 0,
-      ...(reported ? { input_tokens: tokens } : {}),
-      estimated_input_tokens: tokens,
-      input_tokens_source: reported ? "typesafe_usage" : suggestion.requests.length ? "estimated_utf8_bytes_div_4" : "not_sent",
-      latency_ms: Math.max(0, Math.round(suggestion.latency_ms)),
-      reason: suggestion.reason,
-      // Why a call failed, beyond "no answer": a timeout, an HTTP error and a
-      // malformed reply all looked identical in the ledger before this.
-      requests: suggestion.requests.map((entry) => ({
-        phase: entry.phase,
-        status: entry.status,
-        reason: entry.reason ?? null,
-        latency_ms: Math.max(0, Math.round(entry.latency_ms)),
-      })),
-    });
-  } catch {
-    // Telemetry is best-effort; selection still returns its answer.
+  const name = names[0] ?? null;
+  if (names.length > 1) reason += `; other suggestions: ${names.slice(1).join(", ")}`;
+  const result: SelectResult = { name, context: name ? relevanceText(name, reason) : "", reason, inline: false, latency_ms: Date.now() - started, candidates, requests: [] };
+  if (dependencies.record !== false) {
+    try {
+      appendUsageEvent({ event_type: "gate_decision", platform: request.platform ?? "unknown", session_id: request.sessionId ?? null, thread_id: request.threadId ?? null, prompt_sha256: promptDigest(request.prompt), candidate_names: candidates, gate_status: name ? "pass" : candidates.length ? "reject" : "no_candidates", runtime_policy: reason.startsWith("local") ? "bm25" : "skills-mcp", injected_skill_names: name ? [name] : [], injection_kind: name ? "advisory_tag" : "none", latency_ms: result.latency_ms, reason });
+    } catch { /* Selection must survive telemetry failure. */ }
   }
+  return result;
 }
 
 export async function selectFromStdin(
