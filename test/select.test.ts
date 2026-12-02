@@ -34,15 +34,12 @@ test("credential formats match the hook", () => {
   for (const access of ["CF-Access-Client-Id: id\nCF-Access-Client-Secret: secret", "CF_ACCESS_CLIENT_ID=id\nCF_ACCESS_CLIENT_SECRET=secret", "id\nsecret"]) assert.deepEqual(parseCredentials("fixture\n", access), credentials);
   assert.throws(() => parseCredentials("", "id\nsecret"));
 });
-test("missing credentials, HTTP errors, timeouts and malformed replies use local BM25", async () => {
+test("missing credentials, HTTP errors, timeouts and malformed replies fail loudly", async () => {
   const failures: (typeof fetch)[] = [async () => new Response("no", { status: 403 }), async () => { throw new Error("timeout"); }, async () => Response.json({ invalid: true })];
   for (const fetcher of failures) {
-    const result = await selectSkill({ prompt: "fix flaky tests", roster }, { credentials, fetcher, record: false });
-    assert.equal(result.name, "test-helper");
-    assert.equal(result.reason, "local BM25 fallback");
+    await assert.rejects(() => selectSkill({ prompt: "fix flaky tests", roster }, { credentials, fetcher, record: false }), /Hosted skills MCP selection failed/);
   }
-  const result = await selectSkill({ prompt: "fix flaky tests", roster }, { credentials: null, record: false });
-  assert.equal(result.name, "test-helper");
+  await assert.rejects(() => selectSkill({ prompt: "fix flaky tests", roster }, { credentials: null, record: false }), /Hosted skills MCP selection failed: missing credentials/);
 });
 test("empty results and explicit skill mentions remain silent", async () => {
   assert.equal((await selectSkill({ prompt: "fix flaky tests", roster }, { credentials, fetcher: server([]), record: false })).name, null);
@@ -51,7 +48,6 @@ test("empty results and explicit skill mentions remain silent", async () => {
 test("disabled skills are not selected", async () => {
   const disabled = [{ ...roster[0]!, disableModelInvocation: true }];
   assert.equal((await selectSkill({ prompt: "fix flaky tests", roster: disabled }, { credentials, fetcher: server(["test-helper"]), record: false })).name, null);
-  assert.equal((await selectSkill({ prompt: "fix flaky tests", roster: disabled }, { credentials: null, record: false })).name, null);
 });
 test("stdin validates the prompt", async () => { await assert.rejects(() => selectFromStdin("{}"), /prompt is required/); });
 
