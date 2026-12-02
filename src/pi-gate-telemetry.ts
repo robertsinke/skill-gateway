@@ -128,7 +128,7 @@ export function formatGateDetails(
     `Request body: ${finiteNumber(event.request_body_bytes) ?? "n/a"} bytes · state ${finiteNumber(event.state_characters) ?? "n/a"} chars`,
     "Retrieval order (local search scores; Jev returns one shortlist-level probability, not per-skill scores):",
     ...(rankings.length ? rankings.map((item, index) => `  ${index + 1}. ${String(item.name ?? "?")} · ${finiteNumber(item.search_score)?.toFixed(3) ?? "score n/a"}`) : ["  no candidates"]),
-    candidatesMatch ? "Candidate names/order match the recorded shortlist; descriptions below are reconstructed from the current local library." : "Warning: current local candidate names/order differ from the recorded shortlist; request body below is omitted.",
+    candidatesMatch ? "Candidate names/order match the recorded shortlist; descriptions below are reconstructed from the hosted catalog." : "Warning: current hosted candidate names/order differ from the recorded shortlist; request body below is omitted.",
     displayedBody !== null
       ? `${event.request_attempted === true ? "Request body" : "Would-be request body (not sent)"} (authorization header omitted):\n${displayedBody}`
       : event.request_attempted === true

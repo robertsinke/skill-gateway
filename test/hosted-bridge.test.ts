@@ -32,8 +32,10 @@ test("Codex bridge forwards authenticated MCP calls and reports failures", () =>
       { jsonrpc: "2.0", id: 3, method: "fail", params: {} },
     ];
     const bridge = resolve(".agents/plugins/skill-gateway/scripts/hosted-bridge.mjs");
+    const env = { ...process.env, HOME: root };
+    delete env.NO_COLOR;
     const run = spawnSync(process.execPath, ["--import", pathToFileURL(mock).href, bridge], {
-      env: { ...process.env, HOME: root }, input: requests.map((item) => JSON.stringify(item)).join("\n") + "\n", encoding: "utf8", timeout: 10_000,
+      env, input: requests.map((item) => JSON.stringify(item)).join("\n") + "\n", encoding: "utf8", timeout: 10_000,
     });
     assert.equal(run.status, 0, run.stderr);
     const replies = run.stdout.trim().split("\n").map((line) => JSON.parse(line));

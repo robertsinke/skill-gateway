@@ -1,10 +1,10 @@
 import { useFixtureCredentials } from "./fixtures/pi-credentials.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import extension, { applyBackslashCompletion, fixedHeightAutocompleteItems, parseSuggestions, resolveHostedSelection } from "../extensions/skill-gateway.ts";
+import extension, { CATALOG_LOADING_STATUS, NATIVE_DISCOVERY_STATUS, applyBackslashCompletion, fixedHeightAutocompleteItems, parseSuggestions, resolveHostedSelection } from "../extensions/skill-gateway.ts";
 import { promptDigest } from "../src/usage-events.ts";
 
 useFixtureCredentials();
@@ -27,9 +27,101 @@ describe("Pi skill picker extension", () => {
     assert.ok(commands.includes("skill-feedback"));
 
     assert.deepEqual(servers, ["skill_gateway"]);
-    assert.deepEqual(events.sort(), ["agent_start", "before_agent_start", "input", "message_start", "resources_discover", "session_start", "tool_execution_end", "tool_execution_start", "turn_end"]);
-    const discovered = handlers.get("resources_discover")!({ cwd: process.cwd(), reason: "startup" }) as { skillPaths: string[] };
-    assert.ok(discovered.skillPaths.length > 0, "the private library roots are registered with Pi's native resource loader");
+    assert.deepEqual(events.sort(), ["agent_start", "before_agent_start", "input", "message_start", "resources_discover", "session_shutdown", "session_start", "tool_execution_end", "tool_execution_start", "turn_end"]);
+    assert.deepEqual(handlers.get("resources_discover")!({ cwd: process.cwd(), reason: "startup" }), { skillPaths: [] });
+    assert.deepEqual(handlers.get("resources_discover")!({ cwd: process.cwd(), reason: "reload" }), { skillPaths: [] });
+  });
+
+  it("waits for a delayed catalog, then retries after a startup failure", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-local-root-"));
+    mkdirSync(join(root, "local-only-skill"));
+    writeFileSync(join(root, "local-only-skill", "SKILL.md"), "---\nname: local-only-skill\ndescription: a private local skill\n---\n", "utf8");
+    const eventsPath = join(root, "events.jsonl");
+    const prompt = "please schedule a meeting";
+    writeFileSync(eventsPath, `${JSON.stringify({
+      event_type: "gate_decision", session_id: "session-hosted", prompt_sha256: promptDigest(prompt),
+      candidate_names: ["calendar"], gate_status: "pass", timestamp: "2026-12-02T18:00:00.000Z",
+    })}\n`);
+    const previousRoot = process.env.SKILL_GATEWAY_ROOT;
+    const previousEvents = process.env.SKILL_GATEWAY_EVENTS;
+    process.env.SKILL_GATEWAY_ROOT = root;
+    process.env.SKILL_GATEWAY_EVENTS = eventsPath;
+    const statuses: string[] = [];
+    const notices: string[] = [];
+    const handlers = new Map<string, (...args: any[]) => unknown>();
+    const commands = new Map<string, { handler: (args: string, ctx: any) => Promise<void> }>();
+    let release: ((skills: { name: string; description: string }[]) => void) | undefined;
+    let mode: "delay" | "fail" | "ready" = "delay";
+    const hosted = [{ name: "calendar", description: "schedule a meeting" }, { name: "invoice", description: "pay a bill" }];
+    try {
+      extension({
+        registerMcpServer() {},
+        registerCommand(name: string, command: { handler: (args: string, ctx: any) => Promise<void> }) { commands.set(name, command); },
+        on(event: string, handler: (...args: any[]) => unknown) { handlers.set(event, handler); },
+      } as never, {
+        listSkills() {
+          if (mode === "delay") return new Promise((resolve) => { release = resolve; });
+          if (mode === "fail") return Promise.reject(new Error("startup outage"));
+          return Promise.resolve(hosted);
+        },
+      });
+      const ctx = {
+        hasUI: true,
+        mode: "tui",
+        sessionManager: { getSessionId: () => "session-hosted" },
+        ui: {
+          setStatus(key: string, status?: string) { statuses.push(`${key}:${status ?? ""}`); },
+          notify(message: string) { notices.push(message); },
+          setWidget() {},
+          addAutocompleteProvider() {},
+        },
+      };
+      await handlers.get("session_start")!({}, ctx);
+      assert.ok(statuses.includes(`skill-gateway-native:${NATIVE_DISCOVERY_STATUS}`));
+      assert.ok(notices.includes(NATIVE_DISCOVERY_STATUS));
+      assert.deepEqual(handlers.get("resources_discover")!({ cwd: root, reason: "startup" }), { skillPaths: [] });
+      assert.deepEqual(handlers.get("resources_discover")!({ cwd: root, reason: "reload" }), { skillPaths: [] });
+      const firstTurn = handlers.get("before_agent_start")!({ prompt }, ctx);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      assert.equal(statuses.at(-1), `skill-gateway-gate:${CATALOG_LOADING_STATUS}`);
+      release?.(hosted);
+      await firstTurn;
+      handlers.get("agent_start")!({}, ctx);
+      await commands.get("skill-gate")!.handler("", ctx);
+      const details = notices.at(-1) ?? "";
+      assert.match(details, /hosted catalog/);
+      assert.match(details, /calendar/);
+      assert.doesNotMatch(details, /local-only-skill/);
+      assert.equal(statuses.at(-1)?.includes(CATALOG_LOADING_STATUS), false);
+
+      mode = "fail";
+      const recoveryHandlers = new Map<string, (...args: any[]) => unknown>();
+      extension({
+        registerMcpServer() {},
+        registerCommand() {},
+        on(event: string, handler: (...args: any[]) => unknown) { recoveryHandlers.set(event, handler); },
+      } as never, {
+        listSkills() {
+          if (mode === "fail") return Promise.reject(new Error("startup outage"));
+          return Promise.resolve(hosted);
+        },
+      });
+      await recoveryHandlers.get("session_start")!({}, ctx);
+      const failedTurn = recoveryHandlers.get("before_agent_start")!({ prompt: "schedule another meeting" }, ctx);
+      assert.equal(statuses.at(-1), `skill-gateway-gate:${CATALOG_LOADING_STATUS}`);
+      await failedTurn;
+      assert.match(statuses.at(-1) ?? "", /startup outage/);
+      assert.notEqual(statuses.at(-1), `skill-gateway-gate:${CATALOG_LOADING_STATUS}`);
+      mode = "ready";
+      await recoveryHandlers.get("before_agent_start")!({ prompt }, ctx);
+      assert.equal(statuses.at(-1), "skill-gateway-gate:SG evaluating…");
+    } finally {
+      if (previousRoot === undefined) delete process.env.SKILL_GATEWAY_ROOT;
+      else process.env.SKILL_GATEWAY_ROOT = previousRoot;
+      if (previousEvents === undefined) delete process.env.SKILL_GATEWAY_EVENTS;
+      else process.env.SKILL_GATEWAY_EVENTS = previousEvents;
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("reads hosted skill lists and rejects tool errors", () => {
@@ -100,7 +192,7 @@ describe("Pi skill picker extension", () => {
         registerMcpServer() {},
         registerCommand(name: string, command: { handler: (args: string, ctx: any) => Promise<void> }) { commands.set(name, command); },
         on(event: string, handler: (...args: any[]) => unknown) { handlers.set(event, handler); },
-      } as never);
+      } as never, { async listSkills() { return [{ name: "calendar", description: "Calendar skill" }]; } });
       const selectionAnswers = ["Yes", "Relevant", "Not relevant"];
       const questions: string[] = [];
       const ctx = {
@@ -120,7 +212,7 @@ describe("Pi skill picker extension", () => {
           },
         },
       };
-      handlers.get("before_agent_start")!({ prompt }, ctx);
+      await handlers.get("before_agent_start")!({ prompt }, ctx);
       handlers.get("agent_start")!({}, ctx);
       assert.equal(widgets.length, 1, "feedback should appear as the agent starts, not only at turn end");
       assert.equal(placements.at(-1), "aboveEditor");
@@ -187,7 +279,7 @@ describe("Pi skill picker extension", () => {
         registerMcpServer() {},
         registerCommand(name: string, command: { handler: (args: string, ctx: any) => Promise<void> }) { commands.set(name, command); },
         on(event: string, handler: (...args: any[]) => unknown) { handlers.set(event, handler); },
-      } as never);
+      } as never, { async listSkills() { return [{ name: "calendar", description: "Calendar skill" }]; } });
       const ctx = {
         hasUI: true,
         mode: "tui",
@@ -202,7 +294,7 @@ describe("Pi skill picker extension", () => {
           },
         },
       };
-      handlers.get("before_agent_start")!({ prompt }, ctx);
+      await handlers.get("before_agent_start")!({ prompt }, ctx);
       handlers.get("agent_start")!({}, ctx);
       assert.equal(widgets.length, 1, "the injection question must remain available on turns with no injected skills");
       assert.match(widgets[0]!({}, {}).render(160)[0]!, /injected: none/);

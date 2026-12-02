@@ -51,7 +51,7 @@ describe("Pi queued prompt feedback", () => {
         registerMcpServer() {},
         registerCommand(name: string, command: { handler: (args: string, ctx: any) => Promise<void> }) { commands.set(name, command); },
         on(event: string, handler: (...args: any[]) => unknown) { handlers.set(event, handler); },
-      } as never);
+      } as never, { async listSkills() { return [{ name: "calendar", description: "Calendar skill" }]; } });
       const ctx = {
         hasUI: true,
         mode: "tui",
@@ -68,7 +68,7 @@ describe("Pi queued prompt feedback", () => {
         },
       };
 
-      handlers.get("before_agent_start")!({ prompt: firstPrompt }, ctx);
+      await handlers.get("before_agent_start")!({ prompt: firstPrompt }, ctx);
       handlers.get("agent_start")!({}, ctx);
       assert.match(widgets.get("skill-gateway-feedback")!({}, {}).render(200)[0]!, /injected: calendar/);
       handlers.get("message_start")!({ message: { role: "user", content: [{ type: "text", text: firstPrompt }] } }, ctx);
@@ -122,7 +122,7 @@ describe("Pi queued prompt feedback", () => {
       };
       writeFileSync(eventsPath, `${readFileSync(eventsPath, "utf8")}${JSON.stringify(realGate)}\n`);
       writeFileSync(queriesPath, `${readFileSync(queriesPath, "utf8")}${JSON.stringify({ user_id: "user-a", session_id: "session-a", turn_id: "real-gated-turn", query: stalePrompt })}\n`);
-      handlers.get("before_agent_start")!({ prompt: stalePrompt }, ctx);
+      await handlers.get("before_agent_start")!({ prompt: stalePrompt }, ctx);
       handlers.get("agent_start")!({}, ctx);
       const realGateStatus = statuses.at(-1);
       handlers.get("message_start")!({ message: { role: "user", content: [{ type: "text", text: stalePrompt }] } }, ctx);
@@ -141,7 +141,7 @@ describe("Pi queued prompt feedback", () => {
     }
   });
 
-  it("records verified skill reads against the exact active turn without a UI", () => {
+  it("records verified skill reads against the exact active turn without a UI", async () => {
     const directory = mkdtempSync(join(tmpdir(), "pi-headless-load-"));
     const root = join(directory, "library");
     const skillDirectory = join(root, "calendar");
@@ -168,9 +168,9 @@ describe("Pi queued prompt feedback", () => {
         registerMcpServer() {},
         registerCommand() {},
         on(event: string, handler: (...args: any[]) => unknown) { handlers.set(event, handler); },
-      } as never);
+      } as never, { async listSkills() { return [{ name: "calendar", description: "Calendar skill" }]; } });
       const ctx = { hasUI: false, mode: "rpc", sessionManager: { getSessionId: () => "session-headless" } };
-      handlers.get("before_agent_start")!({ prompt }, ctx);
+      await handlers.get("before_agent_start")!({ prompt }, ctx);
       handlers.get("agent_start")!({}, ctx);
       handlers.get("tool_execution_start")!({ toolCallId: "call-headless", toolName: "skills_read_skill", args: { name: "calendar" } }, ctx);
       handlers.get("tool_execution_end")!({ toolCallId: "call-headless", toolName: "skills_read_skill", isError: false }, ctx);
