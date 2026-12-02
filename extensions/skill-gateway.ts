@@ -82,7 +82,8 @@ type GateDebug = {
   catalogError?: string;
 };
 
-export const NATIVE_DISCOVERY_ERROR = "Pi native skill discovery needs local SKILL.md files. This extension does not register local skill folders, including SKILL_GATEWAY_ROOT, and does not copy hosted skills to disk. Use \\name to load a skill body from the hosted catalog. Native /skill:name expansion stays unavailable.";
+export const NATIVE_DISCOVERY_STATUS = "Native /skill:name is unavailable without local SKILL.md copies. Use \\name to load a hosted skill.";
+export const CATALOG_LOADING_STATUS = "SG catalog loading…";
 
 function readRecentUsageEvents(path: string, maxBytes = 1_000_000): string {
   const fd = openSync(path, "r");
@@ -485,7 +486,7 @@ export default function (pi: ExtensionAPI, dependencies?: { listSkills?: () => P
   };
   showSkillFeedbackCommand(pi, () => gateDebug, markFeedbackComplete);
 
-  pi.on("before_agent_start", (event, ctx) => {
+  pi.on("before_agent_start", async (event, ctx) => {
     clearPendingFeedbackWidgets(ctx);
     completedFeedbackTurns.clear();
     if (ctx.hasUI && ctx.mode === "tui") ctx.ui.setWidget("skill-gateway-feedback", undefined);
@@ -497,15 +498,19 @@ export default function (pi: ExtensionAPI, dependencies?: { listSkills?: () => P
       return;
     }
     gatedStartingMessagePending = true;
-    if (ctx.hasUI) ctx.ui.setStatus("skill-gateway-gate", "SG evaluating…");
     const prompt = rawPrompt.trim();
-    try {
-      gateDebug = { prompt, promptSha256: promptDigest(prompt), candidates: gateCandidates(rawPrompt) };
-    } catch (error) {
-      const catalogError = error instanceof Error ? error.message : String(error);
-      gateDebug = { prompt, promptSha256: promptDigest(prompt), candidates: [], catalogError };
-      if (ctx.hasUI) ctx.ui.setStatus("skill-gateway-gate", catalogError);
+    if (catalogState !== "ready") {
+      if (ctx.hasUI) ctx.ui.setStatus("skill-gateway-gate", CATALOG_LOADING_STATUS);
+      await refreshHostedCatalog();
     }
+    if (catalogState === "ready" && hostedSkills) {
+      gateDebug = { prompt, promptSha256: promptDigest(prompt), candidates: rankHostedSkills(prompt, hostedSkills, 5) };
+      if (ctx.hasUI) ctx.ui.setStatus("skill-gateway-gate", "SG evaluating…");
+      return;
+    }
+    const catalogError = hostedCatalogError ?? `Hosted skill catalog from ${endpoint} failed.`;
+    gateDebug = { prompt, promptSha256: promptDigest(prompt), candidates: [], catalogError };
+    if (ctx.hasUI) ctx.ui.setStatus("skill-gateway-gate", catalogError);
   });
 
   pi.on("agent_start", (_event, ctx) => {
@@ -599,26 +604,34 @@ export default function (pi: ExtensionAPI, dependencies?: { listSkills?: () => P
   let failureShown = false;
   let hostedSkills: HostedSkill[] | undefined;
   let hostedCatalogError: string | undefined;
+  let catalogState: "idle" | "loading" | "ready" | "failed" = "idle";
+  let catalogLoad: Promise<void> | undefined;
 
-  const gateCandidates = (prompt: string): GateCandidate[] => {
-    if (hostedSkills) return rankHostedSkills(prompt, hostedSkills, 5);
-    throw new Error(hostedCatalogError ?? `Hosted skill catalog from ${endpoint} is not loaded.`);
-  };
-
-  const refreshHostedCatalog = (): void => {
-    void (async () => {
+  const refreshHostedCatalog = (): Promise<void> => {
+    if (catalogState === "loading" && catalogLoad) return catalogLoad;
+    if (catalogState === "ready" && hostedSkills) return Promise.resolve();
+    catalogState = "loading";
+    hostedCatalogError = undefined;
+    const run = (async () => {
       try {
         const result = dependencies?.listSkills
           ? { structuredContent: { result: await dependencies.listSkills() } }
           : await (await getClient()).callTool({ name: "list_skills", arguments: {} }, undefined, { timeout: 5_000 });
-        hostedSkills = parseSuggestions(result).results;
+        const skills = parseSuggestions(result).results;
+        if (skills.length === 0) throw new Error(`Hosted skill catalog from ${endpoint} returned no skills.`);
+        hostedSkills = skills;
         hostedCatalogError = undefined;
+        catalogState = "ready";
+        failureShown = false;
       } catch (error) {
         hostedSkills = undefined;
         hostedCatalogError = failureMessage(error);
+        catalogState = "failed";
         showFailure(error);
       }
     })();
+    catalogLoad = run;
+    return run;
   };
 
   const getClient = (): Promise<Client> => {
@@ -654,8 +667,12 @@ export default function (pi: ExtensionAPI, dependencies?: { listSkills?: () => P
       arguments: {},
     }, undefined, { signal, timeout: 5_000 });
     const skills = parseSuggestions(result).results;
-    hostedSkills = skills;
-    hostedCatalogError = undefined;
+    if (skills.length > 0) {
+      hostedSkills = skills;
+      hostedCatalogError = undefined;
+      catalogState = "ready";
+      failureShown = false;
+    }
     const normalized = query.trim().toLowerCase().replace(/\*$/, "");
     return skills.filter(({ name, description }) => `${name} ${description}`.toLowerCase().includes(normalized)).sort((a, b) => Number(b.name.toLowerCase().includes(normalized)) - Number(a.name.toLowerCase().includes(normalized))).slice(0, 20);
   };
@@ -664,8 +681,14 @@ export default function (pi: ExtensionAPI, dependencies?: { listSkills?: () => P
     if (gateDebug?.event) showCurrentFeedback(ctx, gateDebug, false);
   });
 
-  pi.on("resources_discover", () => {
-    throw new Error(NATIVE_DISCOVERY_ERROR);
+  pi.on("resources_discover", () => ({ skillPaths: [] as string[] }));
+
+  pi.on("session_shutdown", async () => {
+    const pending = clientPromise;
+    clientPromise = undefined;
+    if (!pending) return;
+    const client = await pending.catch(() => undefined);
+    await client?.close().catch(() => {});
   });
 
   pi.on("session_start", (_event, ctx) => {
@@ -679,7 +702,11 @@ export default function (pi: ExtensionAPI, dependencies?: { listSkills?: () => P
     if (ctx.hasUI && ctx.mode === "tui") ctx.ui.setWidget("skill-gateway-feedback", undefined);
     if (ctx.hasUI) ctx.ui.setStatus("skill-gateway-gate", undefined);
     notify = ctx.hasUI ? (message) => ctx.ui.notify(message, "error") : undefined;
-    refreshHostedCatalog();
+    if (ctx.hasUI) {
+      ctx.ui.setStatus("skill-gateway-native", NATIVE_DISCOVERY_STATUS);
+      ctx.ui.notify(NATIVE_DISCOVERY_STATUS, "warning");
+    }
+    void refreshHostedCatalog();
     if (ctx.hasUI) {
       ctx.ui.addAutocompleteProvider((current) => ({
         triggerCharacters: [...new Set([...(current.triggerCharacters ?? []), "\\"])],
