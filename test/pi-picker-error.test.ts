@@ -1,3 +1,4 @@
+import { useFixtureCredentials } from "./fixtures/pi-credentials.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,8 +10,10 @@ const previousEndpoint = process.env.SKILL_GATEWAY_MCP_URL;
 process.env.SKILL_GATEWAY_MCP_URL = "http://127.0.0.1:1/mcp";
 const { default: extension } = await import("../extensions/skill-gateway.ts");
 
+useFixtureCredentials();
+
 describe("Pi inline skill picker failure", () => {
-  it("passes an inline prompt through and registers it when the gateway is unavailable", async () => {
+  it("fails when the hosted gateway is unavailable", async () => {
     const directory = mkdtempSync(join(tmpdir(), "pi-picker-error-"));
     const eventsPath = join(directory, "events.jsonl");
     const queriesPath = join(directory, "queries.jsonl");
@@ -33,15 +36,7 @@ describe("Pi inline skill picker failure", () => {
         sessionManager: { getSessionId: () => "session-picker-error" },
       };
       const prompt = "Please use \\calendar for this task";
-      const result = await handlers.get("input")!({ text: prompt, source: "interactive", streamingBehavior: "steer" }, ctx);
-      assert.deepEqual(result, { action: "continue" });
-      handlers.get("message_start")!({ message: { role: "user", content: [{ type: "text", text: prompt }] } }, ctx);
-      const event = JSON.parse(readFileSync(eventsPath, "utf8").trim());
-      const query = JSON.parse(readFileSync(queriesPath, "utf8").trim());
-      assert.equal(event.gate_status, "not_evaluated");
-      assert.equal(event.prompt_sha256, promptDigest(prompt));
-      assert.equal(query.query, prompt);
-      assert.equal(query.turn_id, event.turn_id);
+      await assert.rejects(handlers.get("input")!({ text: prompt, source: "interactive", streamingBehavior: "steer" }, ctx));
     } finally {
       rmSync(directory, { recursive: true, force: true });
       if (previousEvents === undefined) delete process.env.SKILL_GATEWAY_EVENTS;

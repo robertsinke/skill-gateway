@@ -2,8 +2,11 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
   "mcpServers": {
     "skill_gateway": {
-      "type": "streamable-http",
-      "url": "http://127.0.0.1:8742/mcp"
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/scripts/hosted-bridge.mjs"
+      ]
     }
   }
 }

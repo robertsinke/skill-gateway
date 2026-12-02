@@ -2,17 +2,23 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "skill-gateway",
   "version": "0.2.0",
-  "description": "Search and read a private local skill library through repeatable workflows.",
-  "keywords": ["skills", "routing", "local"],
+  "description": "Search and read the hosted private skill library.",
+  "keywords": [
+    "skills",
+    "routing",
+    "hosted"
+  ],
   "extensions": {
     "com.openai": {
       "hooks": "./hooks/hooks.json",
       "interface": {
         "displayName": "Skill Gateway",
-        "shortDescription": "Search your private local skill library.",
-        "longDescription": "Search, select, and read skills from a private local library without publishing the library.",
+        "shortDescription": "Search the hosted private skill library.",
+        "longDescription": "Search, select, and read skills from the hosted private library.",
         "category": "Productivity",
-        "capabilities": ["Read"],
+        "capabilities": [
+          "Read"
+        ],
         "brandColor": "#6E56CF"
       }
     }

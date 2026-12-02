@@ -1,6 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { randomUUID } from "node:crypto";
+import { readCredentials } from "../src/hosted-credentials.ts";
 import { closeSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { defaultRoots, search, searchRoots } from "../src/search.ts";
@@ -11,18 +12,19 @@ import { appendUsageEvent, DEFAULT_USAGE_EVENTS, promptDigest } from "../src/usa
 import { findLatestGateEvent, formatGateDetails, formatGateFooter, sumRecordedGateCosts } from "../src/pi-gate-telemetry.ts";
 import { createFeedbackWidget } from "../src/pi-feedback-widget.ts";
 import { searchSkillUsageTurns, updateSkillUsageFeedback } from "../src/skill-usage-feedback.ts";
-import { findActiveSkillCompletion, nativeSkillCommand, parseSkillSelection, skillCompletions } from "../src/picker-contract.ts";
+import { findActiveSkillCompletion, parseSkillSelection, replaceSkillSelection, skillCompletions, type SkillSelection } from "../src/picker-contract.ts";
 
 type SuggestionPayload = {
   results: { name: string; description: string }[];
 };
 
-const endpoint = process.env.SKILL_GATEWAY_MCP_URL || "http://127.0.0.1:8742/mcp";
+const hostedEndpoint = "https://skills.inhouse.works/mcp";
+const endpoint = process.env.SKILL_GATEWAY_MCP_URL || hostedEndpoint;
 const controlCharacters = /[\u0000-\u001f\u007f-\u009f]/g;
 const autocompleteItemCount = 20;
 const nonSelectablePrefix = "__skill_gateway_padding__";
 
-function parseSuggestions(result: unknown): SuggestionPayload {
+export function parseSuggestions(result: unknown): SuggestionPayload {
   if (!result || typeof result !== "object") throw new Error("gateway returned an invalid suggestion response");
   const response = result as { isError?: unknown; content?: unknown; structuredContent?: unknown };
   if (response.isError) {
@@ -31,12 +33,28 @@ function parseSuggestions(result: unknown): SuggestionPayload {
       : "";
     throw new Error(details || "gateway rejected skill suggestions");
   }
-  const data = response.structuredContent as Partial<SuggestionPayload> | undefined;
-  if (!data || !Array.isArray(data.results)) throw new Error("gateway returned an invalid suggestion response");
-  const results = data.results.filter((item): item is { name: string; description: string } =>
+  const data = response.structuredContent as { result?: unknown } | undefined;
+  if (!data || !Array.isArray(data.result)) throw new Error("gateway returned an invalid suggestion response");
+  const results = data.result.filter((item): item is { name: string; description: string } =>
     Boolean(item) && typeof item.name === "string" && typeof item.description === "string",
   );
   return { results };
+}
+
+export function hostedSkillContent(result: unknown): string {
+  if (!result || typeof result !== "object") throw new Error("gateway returned an invalid skill response");
+  const response = result as { isError?: unknown; structuredContent?: { result?: unknown } };
+  if (response.isError || typeof response.structuredContent?.result !== "string" || !response.structuredContent.result.trim()) {
+    throw new Error("gateway could not load the selected skill");
+  }
+  return response.structuredContent.result;
+}
+
+export async function resolveHostedSelection(client: Pick<Client, "callTool">, name: string, text: string, selection: SkillSelection): Promise<string> {
+  const result = await client.callTool({ name: "load_skill", arguments: { skill_id: name } }, undefined, { timeout: 5_000 });
+  const content = hostedSkillContent(result);
+  const request = replaceSkillSelection(text, selection, "").trim();
+  return `<!-- skill-gateway-selected-skill -->\nSelected skill: ${name}\n\n${content}${request ? `\n\nUser request:\n${request}` : ""}`;
 }
 
 function failureMessage(error: unknown): string {
@@ -413,7 +431,9 @@ export function applyBackslashCompletion(
 }
 
 export default function (pi: ExtensionAPI): void {
-  pi.registerMcpServer("skill_gateway", { url: endpoint, timeout: 5_000 });
+  const credentials = endpoint === hostedEndpoint ? readCredentials() : undefined;
+  const headers = credentials ? { Authorization: `Bearer ${credentials.bearer}`, "cf-access-client-id": credentials.id, "cf-access-client-secret": credentials.secret } : {};
+  pi.registerMcpServer("skill_gateway", { url: endpoint, headers, timeout: 5_000 });
   let gateDebug: GateDebug | undefined;
   let gatedStartingMessagePending = false;
   const completedFeedbackTurns = new Set<string>();
@@ -580,10 +600,20 @@ export default function (pi: ExtensionAPI): void {
   const getClient = (): Promise<Client> => {
     clientPromise ??= (async () => {
       const client = new Client({ name: "skill-gateway-pi-picker", version: "0.1.0" });
-      const transport = new StreamableHTTPClientTransport(new URL(endpoint));
-      await client.connect(transport);
-      return client;
-    })();
+      const transport = new StreamableHTTPClientTransport(new URL(endpoint), {
+        requestInit: { headers },
+      });
+      try {
+        await client.connect(transport);
+        return client;
+      } catch (error) {
+        await client.close().catch(() => {});
+        throw error;
+      }
+    })().catch((error) => {
+      clientPromise = undefined;
+      throw error;
+    });
     return clientPromise;
   };
 
@@ -596,10 +626,11 @@ export default function (pi: ExtensionAPI): void {
   const suggest = async (query: string, signal?: AbortSignal): Promise<SuggestionPayload["results"]> => {
     const client = await getClient();
     const result = await client.callTool({
-      name: "skills_suggest_library",
-      arguments: { query, limit: 20 },
+      name: "list_skills",
+      arguments: {},
     }, undefined, { signal, timeout: 5_000 });
-    return parseSuggestions(result).results;
+    const normalized = query.trim().toLowerCase().replace(/\*$/, "");
+    return parseSuggestions(result).results.filter(({ name, description }) => `${name} ${description}`.toLowerCase().includes(normalized)).sort((a, b) => Number(b.name.toLowerCase().includes(normalized)) - Number(a.name.toLowerCase().includes(normalized))).slice(0, 20);
   };
 
   pi.on("turn_end", (_event, ctx) => {
@@ -663,7 +694,6 @@ export default function (pi: ExtensionAPI): void {
           : undefined,
       }));
     }
-    void getClient().catch(showFailure);
   });
 
   pi.on("input", async (event, ctx) => {
@@ -697,29 +727,19 @@ export default function (pi: ExtensionAPI): void {
         if (ctx.hasUI) {
           ctx.ui.notify(suggestions.length ? "Choose a matching skill from the inline suggestions." : "No matching private skills found.", "warning");
         }
-        if (!leadingSelection) {
-          if (behavior) queueInput(text, text, behavior, ctx);
-          return { action: "continue" };
-        }
+        if (!ctx.hasUI) throw new Error("No exact hosted skill match");
         return { action: "handled" };
       }
       if (exact.name.length > 200) {
         if (ctx.hasUI) ctx.ui.notify("Skill names must be 200 characters or fewer.", "error");
         return { action: "handled" };
       }
-      const transformedText = nativeSkillCommand(text, selection, exact.name);
-      if (!transformedText) {
-        if (ctx.hasUI) ctx.ui.notify(`Pi's native skill command cannot load the skill name ${JSON.stringify(exact.name)}; names must be lowercase letters, numbers, and single hyphens (max 64 characters).`, "error");
-        return { action: "handled" };
-      }
+      const transformedText = await resolveHostedSelection(await getClient(), exact.name, text, selection);
       if (behavior) queueInput(text, transformedText, behavior, ctx);
       return { action: "transform", text: transformedText, images: event.images };
     } catch (error) {
       showFailure(error);
-      if (!leadingSelection) {
-        if (behavior) queueInput(text, text, behavior, ctx);
-        return { action: "continue" };
-      }
+      if (!ctx.hasUI) throw error;
       return { action: "handled" };
     }
   });
