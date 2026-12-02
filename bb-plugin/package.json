@@ -9,7 +9,7 @@
   },
   "bb": {
     "name": "Skill Gateway",
-    "description": "Owns per-message skill selection: Inhouse skills MCP with local BM25 fallback. Hosts keep their skill roster and receive one ignorable tag.",
+    "description": "Owns per-message skill selection: hosted Inhouse skills MCP. Hosts keep their skill roster and receive one ignorable tag.",
     "branding": {
       "icon": "Target"
     },

@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { JevSuggestion } from "./jev-skill-suggestion.ts";
 import { readCredentials, suggestSkills, type Credentials } from "./skills-mcp.ts";
-import { rank } from "./rank.ts";
 import { relevanceText } from "./relevance-text.ts";
 import { explicitSkillPrompt } from "./explicit-skill-prompt.ts";
 import { DEFAULT_ROOT, GATEWAY_LIBRARY, loadMerged } from "./search.ts";
@@ -13,7 +12,7 @@ import { appendUsageEvent, promptDigest } from "./usage-events.ts";
  *
  * BB owns the decision and calls this through the plugin. The returned context
  * is one ignorable relevance tag, or empty when lookup fails. The host keeps
- * its skill roster. Inhouse MCP selects first; local BM25 handles failures.
+ * its skill roster. Inhouse MCP selects skills; failures are reported.
  */
 export type SelectRequest = {
   prompt: string;
@@ -105,9 +104,8 @@ export async function selectSkill(
       const disabled = new Set((request.roster ?? dependencies.roster ?? []).filter((skill) => skill.disableModelInvocation).map((skill) => skill.name));
       names = names.filter((name) => !disabled.has(name));
       reason = "Inhouse skills MCP";
-    } catch {
-      names = rank(request.prompt, roster.map((skill) => ({ name: skill.name, description: skill.description ?? "", path: skill.filePath })), 3).map((hit) => hit.document.name);
-      reason = "local BM25 fallback";
+    } catch (error) {
+      throw new Error(`Hosted skills MCP selection failed: ${errorMessage(error)}`);
     }
   }
   const name = names[0] ?? null;
@@ -115,7 +113,7 @@ export async function selectSkill(
   const result: SelectResult = { name, context: name ? relevanceText(name, reason) : "", reason, inline: false, latency_ms: Date.now() - started, candidates, requests: [] };
   if (dependencies.record !== false) {
     try {
-      appendUsageEvent({ event_type: "gate_decision", platform: request.platform ?? "unknown", session_id: request.sessionId ?? null, thread_id: request.threadId ?? null, prompt_sha256: promptDigest(request.prompt), candidate_names: candidates, gate_status: name ? "pass" : candidates.length ? "reject" : "no_candidates", runtime_policy: reason.startsWith("local") ? "bm25" : "skills-mcp", injected_skill_names: name ? [name] : [], injection_kind: name ? "advisory_tag" : "none", latency_ms: result.latency_ms, reason });
+      appendUsageEvent({ event_type: "gate_decision", platform: request.platform ?? "unknown", session_id: request.sessionId ?? null, thread_id: request.threadId ?? null, prompt_sha256: promptDigest(request.prompt), candidate_names: candidates, gate_status: name ? "pass" : candidates.length ? "reject" : "no_candidates", runtime_policy: "skills-mcp", injected_skill_names: name ? [name] : [], injection_kind: name ? "advisory_tag" : "none", latency_ms: result.latency_ms, reason });
     } catch { /* Selection must survive telemetry failure. */ }
   }
   return result;
@@ -166,7 +164,8 @@ async function main(): Promise<void> {
     const result = await selectFromStdin(readFileSync(0, "utf8"));
     console.log(JSON.stringify(result));
   } catch (error) {
-    console.log(JSON.stringify({ name: null, context: "", reason: `error: ${errorMessage(error)}`, inline: false, latency_ms: 0, candidates: [], requests: [] }));
+    console.error(errorMessage(error));
+    process.exitCode = 1;
   }
 }
 

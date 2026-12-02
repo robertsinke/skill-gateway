@@ -12,6 +12,7 @@ import { launchdJobForServer } from "./server-supervision";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { readCredentials } from "./skills-mcp";
 import { createSkillMentionProvider, type GatewayToolCall } from "./skill-mention";
 import { z } from "zod";
 
@@ -95,11 +96,12 @@ export default async function plugin(bb: BbPluginApi) {
   type Answer = z.infer<typeof answerSchema>;
 
   const callGatewayTool: GatewayToolCall = async (name, args) => {
-    const endpoint = process.env.SKILL_GATEWAY_MCP_URL || "http://127.0.0.1:8742/mcp";
+    const endpoint = "https://skills.inhouse.works/mcp";
+    const credentials = readCredentials();
     const client = new Client({ name: "skill-gateway-bb-mentions", version: "0.1.0" });
     try {
-      await client.connect(new StreamableHTTPClientTransport(new URL(endpoint)));
-      const result: unknown = await client.callTool({ name, arguments: args }, undefined, { timeout: 1_500 });
+      await client.connect(new StreamableHTTPClientTransport(new URL(endpoint), { requestInit: { headers: { authorization: `Bearer ${credentials.bearer}`, "cf-access-client-id": credentials.id, "cf-access-client-secret": credentials.secret } } }));
+      const result: unknown = await client.callTool({ name, arguments: args }, undefined, { timeout: 10_000 });
       const record = result && typeof result === "object" ? result as Record<string, unknown> : {};
       const content = Array.isArray(record.content) ? record.content.flatMap((item: unknown) =>
         item && typeof item === "object" && "type" in item && item.type === "text" && "text" in item && typeof item.text === "string"
