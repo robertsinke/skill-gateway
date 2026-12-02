@@ -1,10 +1,10 @@
 import { useFixtureCredentials } from "./fixtures/pi-credentials.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import extension, { applyBackslashCompletion, fixedHeightAutocompleteItems, parseSuggestions, resolveHostedSelection } from "../extensions/skill-gateway.ts";
+import extension, { NATIVE_DISCOVERY_ERROR, applyBackslashCompletion, fixedHeightAutocompleteItems, parseSuggestions, resolveHostedSelection } from "../extensions/skill-gateway.ts";
 import { promptDigest } from "../src/usage-events.ts";
 
 useFixtureCredentials();
@@ -28,8 +28,67 @@ describe("Pi skill picker extension", () => {
 
     assert.deepEqual(servers, ["skill_gateway"]);
     assert.deepEqual(events.sort(), ["agent_start", "before_agent_start", "input", "message_start", "resources_discover", "session_start", "tool_execution_end", "tool_execution_start", "turn_end"]);
-    const discovered = handlers.get("resources_discover")!({ cwd: process.cwd(), reason: "startup" }) as { skillPaths: string[] };
-    assert.ok(discovered.skillPaths.length > 0, "the private library roots are registered with Pi's native resource loader");
+    assert.throws(() => handlers.get("resources_discover")!({ cwd: process.cwd(), reason: "startup" }), new RegExp(NATIVE_DISCOVERY_ERROR.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  });
+
+  it("ranks gate diagnostics from the hosted catalog and ignores a local root", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-local-root-"));
+    mkdirSync(join(root, "local-only-skill"));
+    writeFileSync(join(root, "local-only-skill", "SKILL.md"), "---\nname: local-only-skill\ndescription: a private local skill\n---\n", "utf8");
+    const eventsPath = join(root, "events.jsonl");
+    const prompt = "please schedule a meeting";
+    writeFileSync(eventsPath, `${JSON.stringify({
+      event_type: "gate_decision", session_id: "session-hosted", prompt_sha256: promptDigest(prompt),
+      candidate_names: ["calendar"], gate_status: "pass", timestamp: "2026-12-02T18:00:00.000Z",
+    })}\n`);
+    const previousRoot = process.env.SKILL_GATEWAY_ROOT;
+    const previousEvents = process.env.SKILL_GATEWAY_EVENTS;
+    process.env.SKILL_GATEWAY_ROOT = root;
+    process.env.SKILL_GATEWAY_EVENTS = eventsPath;
+    const statuses: string[] = [];
+    const notices: string[] = [];
+    const handlers = new Map<string, (...args: any[]) => unknown>();
+    const commands = new Map<string, { handler: (args: string, ctx: any) => Promise<void> }>();
+    try {
+      extension({
+        registerMcpServer() {},
+        registerCommand(name: string, command: { handler: (args: string, ctx: any) => Promise<void> }) { commands.set(name, command); },
+        on(event: string, handler: (...args: any[]) => unknown) { handlers.set(event, handler); },
+      } as never, {
+        async listSkills() {
+          return [{ name: "calendar", description: "schedule a meeting" }, { name: "invoice", description: "pay a bill" }];
+        },
+      });
+      const ctx = {
+        hasUI: true,
+        mode: "tui",
+        sessionManager: { getSessionId: () => "session-hosted" },
+        ui: {
+          setStatus(_key: string, status?: string) { if (status) statuses.push(status); },
+          notify(message: string) { notices.push(message); },
+          setWidget() {},
+          addAutocompleteProvider() {},
+        },
+      };
+      handlers.get("before_agent_start")!({ prompt }, ctx);
+      assert.match(statuses.at(-1) ?? "", /Hosted skill catalog/);
+      await handlers.get("session_start")!({}, ctx);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      handlers.get("before_agent_start")!({ prompt }, ctx);
+      handlers.get("agent_start")!({}, ctx);
+      await commands.get("skill-gate")!.handler("", ctx);
+      const details = notices.at(-1) ?? "";
+      assert.match(details, /hosted catalog/);
+      assert.match(details, /calendar/);
+      assert.doesNotMatch(details, /local-only-skill/);
+      assert.throws(() => handlers.get("resources_discover")!({}, ctx), /does not register local skill folders/);
+    } finally {
+      if (previousRoot === undefined) delete process.env.SKILL_GATEWAY_ROOT;
+      else process.env.SKILL_GATEWAY_ROOT = previousRoot;
+      if (previousEvents === undefined) delete process.env.SKILL_GATEWAY_EVENTS;
+      else process.env.SKILL_GATEWAY_EVENTS = previousEvents;
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("reads hosted skill lists and rejects tool errors", () => {

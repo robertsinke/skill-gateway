@@ -1,15 +1,14 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename, dirname, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { preview, saveTargets } from "./check.ts";
 import { logPath, readRecent, suggestMessages } from "./query-log.ts";
 import { readSelectionEvents, readThreadInjections } from "./selection-log.ts";
 import { DEFAULT_LOG } from "./query-log.ts";
 import { gather, gatherPlace, listPlaces, removeCopies } from "./scan.ts";
+import { HOSTED_SKILLS_MCP, HostedCatalogError, listHostedSkills, publicError, type HostedSkill } from "./hosted-catalog.ts";
 import { DEFAULT_ROOT, SearchError, defaultRoots, loadCatalog, loadMerged } from "./search.ts";
-import { loadIndex } from "./sources.ts";
 import { loadMetadata, metadataPath, saveMetadata, validateMetadata } from "./metadata.ts";
 import { removeTypeSafeKey, saveTypeSafeKey, secretStatus } from "./secrets.ts";
 
@@ -49,42 +48,12 @@ export function libraryRoot(env: NodeJS.ProcessEnv = process.env): string {
   return override || DEFAULT_ROOT;
 }
 
+// Preview and target save still read one local skill folder.
+// The dashboard skill list uses the hosted catalog instead.
 function activeCatalog(env: NodeJS.ProcessEnv = process.env) {
   const override = (env.SKILL_GATEWAY_ROOT ?? "").trim();
   if (override) return loadCatalog(override);
   return loadMerged(defaultRoots());
-}
-
-function opensToolServer(skill: { document: { description: string; path: string } }): boolean {
-  if (skill.document.description.toLowerCase().includes("mcp")) return true;
-  try {
-    return readFileSync(join(skill.document.path, "SKILL.md"), "utf8").toLowerCase().includes("mcp");
-  } catch {
-    return false;
-  }
-}
-
-function added(path: string): { added: string; addedAt: number } {
-  try {
-    const stamp = statSync(join(path, "SKILL.md")).mtimeMs / 1000;
-    const moment = new Date(stamp * 1000);
-    const month = moment.toLocaleString("en", { month: "short" });
-    return { added: `${moment.getDate()} ${month}`, addedAt: stamp };
-  } catch {
-    return { added: "", addedAt: 0 };
-  }
-}
-
-function location(path: string, origin: { owner?: string; source?: string }): string {
-  const owner = (origin.owner ?? "").trim();
-  if (owner) return owner;
-  const source = (origin.source ?? "").trim();
-  if (source) return source;
-  const folder = resolve(path, "..");
-  const home = homedir();
-  const rel = relative(home, folder);
-  if (rel.startsWith("..")) return basename(folder);
-  return rel;
 }
 
 function logStats(env: NodeJS.ProcessEnv = process.env): { uses: Record<string, number>; queries: number; sessions: number } {
@@ -115,28 +84,26 @@ function logStats(env: NodeJS.ProcessEnv = process.env): { uses: Record<string, 
   return { uses, queries, sessions: sessions.size };
 }
 
-export function inventory(env: NodeJS.ProcessEnv = process.env) {
-  const index = loadIndex();
+export function inventoryFromHosted(skills: HostedSkill[], env: NodeJS.ProcessEnv = process.env) {
   const stats = logStats(env);
-  const skills = activeCatalog(env).map((skill) => {
-    const origin = index[skill.document.name] ?? { source: "", owner: "" };
-    const toolServer = opensToolServer(skill);
-    const when = added(skill.document.path);
+  const rows = skills.map((skill) => {
+    const toolServer = skill.description.toLowerCase().includes("mcp");
     return {
-      name: skill.document.name,
-      description: skill.document.description,
-      targets: [...skill.targets],
+      name: skill.name,
+      description: skill.description,
+      targets: [] as string[],
       opensToolServer: toolServer,
-      source: origin.source,
-      owner: origin.owner,
-      location: location(skill.document.path, origin),
-      added: when.added,
-      addedAt: when.addedAt,
-      uses: stats.uses[skill.document.name] ?? 0,
+      source: "hosted",
+      owner: "",
+      location: "skills.inhouse.works",
+      added: "",
+      addedAt: 0,
+      uses: stats.uses[skill.name] ?? 0,
       status: toolServer ? "Tool server" : "",
     };
   });
-  return { skills, queries: stats.queries, sessions: stats.sessions };
+  rows.sort((left, right) => left.name.toLowerCase().localeCompare(right.name.toLowerCase()));
+  return { skills: rows, queries: stats.queries, sessions: stats.sessions, catalog: HOSTED_SKILLS_MCP };
 }
 
 function send(response: ServerResponse, status: number, body: string | Buffer, contentType: string): void {
@@ -158,7 +125,8 @@ async function readBody(request: IncomingMessage): Promise<Record<string, unknow
   return parsed as Record<string, unknown>;
 }
 
-export function start(host = HOST, port = PORT) {
+export function start(host = HOST, port = PORT, options: { listSkills?: () => Promise<HostedSkill[]> } = {}) {
+  const listSkills = options.listSkills ?? listHostedSkills;
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", `http://${host}`);
     try {
@@ -174,7 +142,14 @@ export function start(host = HOST, port = PORT) {
         }
       }
       if (request.method === "GET" && url.pathname === "/api/skills") {
-        sendJson(response, inventory());
+        try {
+          sendJson(response, inventoryFromHosted(await listSkills()));
+        } catch (error) {
+          const message = error instanceof HostedCatalogError
+            ? error.message
+            : `Hosted skill catalog at ${HOSTED_SKILLS_MCP} is unavailable. ${publicError(error)}`;
+          sendJson(response, { error: "hosted_catalog_unavailable", message }, 502);
+        }
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/suggest") {
@@ -277,6 +252,10 @@ export function start(host = HOST, port = PORT) {
       }
       send(response, 404, "not found", "text/plain; charset=utf-8");
     } catch (error) {
+      if (error instanceof HostedCatalogError) {
+        sendJson(response, { error: "hosted_catalog_unavailable", message: error.message }, 502);
+        return;
+      }
       if (error instanceof SyntaxError || error instanceof SearchError) {
         sendJson(response, { error: error.message }, 400);
         return;
