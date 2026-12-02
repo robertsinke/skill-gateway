@@ -40,11 +40,21 @@ describe("local library audit", () => {
     const library = libraryDir(home);
     assert.equal(existsSync(library), false);
     assert.deepEqual(listPlaces(home), [{ place: "Claude", relative: ".claude/skills" }]);
+    const previous = process.env.SKILL_GATEWAY_ALLOW_LIBRARY_GATHER;
+    delete process.env.SKILL_GATEWAY_ALLOW_LIBRARY_GATHER;
+    assert.throws(() => gatherPlace(".claude/skills", home), /Refusing to recreate the legacy skill library/);
+    assert.equal(existsSync(library), false);
+    process.env.SKILL_GATEWAY_ALLOW_LIBRARY_GATHER = "1";
+    try {
     const report = gatherPlace(".claude/skills", home);
     assert.equal(report.source.added, 1);
     assert.equal(existsSync(join(library, "notes", "SKILL.md")), true);
     rmSync(library, { recursive: true, force: true });
     assert.deepEqual(removeCopies([notes], home), { removed: [], refused: [notes] });
     assert.equal(existsSync(notes), true);
+    } finally {
+      if (previous === undefined) delete process.env.SKILL_GATEWAY_ALLOW_LIBRARY_GATHER;
+      else process.env.SKILL_GATEWAY_ALLOW_LIBRARY_GATHER = previous;
+    }
   });
 });

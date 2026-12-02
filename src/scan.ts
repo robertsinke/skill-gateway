@@ -13,8 +13,18 @@ const PLACES: [string, string][] = [
   ["Skills Manager", ".skills-manager/skills"],
 ];
 
+export const LIBRARY_GATHER_FLAG = "SKILL_GATEWAY_ALLOW_LIBRARY_GATHER";
+
 export function libraryDir(home: string = homedir()): string {
   return join(home, ".local", "share", "skill-gateway", "library");
+}
+
+export function libraryGatherRefusal(): string {
+  return `Refusing to recreate the legacy skill library. Set ${LIBRARY_GATHER_FLAG}=1 to copy skills into the gateway library. Manage skills at https://skills.inhouse.works.`;
+}
+
+function requireLibraryGather(): void {
+  if (process.env[LIBRARY_GATHER_FLAG] !== "1") throw new Error(libraryGatherRefusal());
 }
 
 export function listPlaces(home: string = homedir()): { place: string; relative: string }[] {
@@ -30,6 +40,7 @@ export function gather(home: string = homedir()): {
   duplicates: { name: string; kept: string; place: string; path: string }[];
   removable: { name: string; path: string; place: string }[];
 } {
+  requireLibraryGather();
   const sources = [];
   const imported: string[] = [];
   const duplicates = [];
@@ -45,6 +56,7 @@ export function gather(home: string = homedir()): {
 }
 
 export function gatherPlace(relativePath: string, home: string = homedir()) {
+  requireLibraryGather();
   const place = placeName(relativePath);
   const library = libraryDir(home);
   mkdirSync(library, { recursive: true });

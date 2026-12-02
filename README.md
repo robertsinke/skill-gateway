@@ -60,21 +60,15 @@ The flow is one request per user message: Pi posts the prompt to `POST /api/v1/p
 The selector reads `~/.config/skills-mcp/api_key` and `~/.config/skills-mcp/cf_access` (header lines, environment assignments, or two unlabeled lines). `SKILLS_MCP_URL` overrides `https://skills.inhouse.works/mcp`. The call has a seven-second total timeout. Explicit skill mentions bypass selection.
 
 ```sh
-npm run build:ui:bb                              # dashboard built for the plugin route
 cd bb-plugin && bb plugin install . --yes      # then: bb plugin token skill-gateway
 pi --jev-via-bb                                # default; one selector runs
 ```
 
-The plugin also gives BB a **Skill Gateway** sidebar destination (rail icon `Target`). Its panel shows the existing Svelte dashboard, served same-origin from `/api/v1/plugins/skill-gateway/http/ui/`, and its `/api` calls relay through the plugin so the browser never crosses origins. The plugin starts the dashboard's data server itself (`dist/serve.js`, default port 8741) as a background service: it adopts one already listening, starts one when the port is idle, and stops it again on unload. Set `manageServer` to false to run the server yourself.
+The BB plugin no longer registers a Skill Gateway panel. Composer mentions use `https://skills.inhouse.works/mcp`. Manage skills at `https://skills.inhouse.works`. The plugin does not start or stop the old dashboard listener. A listener that is already running is left to whoever started it.
 
 ### Seeing what was suggested
 
-Two surfaces, both reading the same decision ledger:
-
-- **In the thread**: a small chip on the composer's context-ring row states the newest decision for the open thread — `ce-work 12:41`, or `No skill 12:38`. Hovering it lists the last four turns with their outcome and latency. It is measured against the host's context ring at runtime, because an overlay has no row of its own.
-- **In the panel**: Skill Gateway → Selection leads with *This thread* — every decision for the thread you last had open, with outcome, skill, reason, probability and latency — followed by *Everything* across threads.
-
-The chip is an app overlay (`experimental_appOverlay`): BB has no message-timeline slot, so the transcript itself cannot carry the note. Only the latest decision appears there; the panel holds the history.
+The composer chip and the Selection panel read the dashboard listener, so both are retired with that panel. Selection still appends one `gate_decision` row to the local ledger. Pi keeps its hosted catalog status and `/skill-gate` view.
 
 ### Cursor models keep their own roster
 

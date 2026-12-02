@@ -3,12 +3,12 @@
 // A host adapter posts one user message here and keeps its skill roster.
 // This plugin runs the Skill Gateway entrypoint and returns its context
 // unchanged. That context is one ignorable relevance tag, or empty when
-// lookup fails.
-import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+// lookup fails. Skill management is https://skills.inhouse.works.
+// The dashboard panel, its file routes, and the local data server are retired.
+// This entry does not start or stop that process.
+import { execFile } from "node:child_process";
 import { homedir } from "node:os";
-import { dirname, extname, join, relative, sep } from "node:path";
-import { launchdJobForServer } from "./server-supervision";
+import { join } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -18,26 +18,12 @@ import { z } from "zod";
 
 const MAX_PROMPT_CHARS = 32_000;
 const SELECT_TIMEOUT_MS = 10_000;
-const SERVER_START_TIMEOUT_MS = 15_000;
-const SERVER_STOP_TIMEOUT_MS = 5_000;
-
-/**
- * Runs inside the dashboard frame. The host posts its theme tokens; this maps
- * them onto the dashboard's own variables so the panel follows the app theme.
- */
-const THEME_BRIDGE = `
-globalThis.__SKILL_GATEWAY_PROXY__="/api/v1/plugins/skill-gateway/http/api";
-addEventListener("message",function(event){var data=event.data;if(!data||data.type!=="skill-gateway-theme")return;
-var tokens=data.tokens||{},root=document.documentElement.style;
-root.setProperty("color-scheme",data.dark?"dark":"light");
-var map={paper:"--canvas",sidebar:"--canvas",ink:"--ink",body:"--ink",secondary:"--muted-foreground",muted:"--subtle-foreground",line:"--border",active:"--accent",font:"--font-sans"};
-for(var name in map){var value=tokens[map[name]];if(value)root.setProperty("--"+name,value);}});
-`;
+const HOSTED_SKILLS_MCP = "https://skills.inhouse.works/mcp";
 
 const requestSchema = z.object({
   prompt: z.string().min(1).max(MAX_PROMPT_CHARS),
   sessionId: z.string().min(1).max(200),
-  /** The BB thread this turn belongs to, so the panel can show that thread's decisions. */
+  /** The BB thread this turn belongs to, so a later view can find that thread's decisions. */
   threadId: z.string().min(1).max(200).optional(),
   cwd: z.string().max(4096).optional(),
   root: z.string().max(4096).optional(),
@@ -63,44 +49,19 @@ export default async function plugin(bb: BbPluginApi) {
     libraryRoot: {
       type: "string",
       label: "Skill library root",
-      description: "Directory whose children each contain SKILL.md. Empty uses the gateway's standard roots.",
+      description: "Directory whose children each contain SKILL.md. Empty uses the gateway's standard roots. Selection reads this; it does not create it.",
       default: "",
     },
     nodeBinary: { type: "string", label: "Node binary", default: "node" },
-    uiDir: {
-      type: "string",
-      label: "Dashboard build directory",
-      description: "The SKILL_GATEWAY_UI_BASE build of src/ui, served under /ui.",
-      default: join(homedir(), "dev", "skill-gateway", "dist", "ui-bb"),
-    },
-    gatewayServerUrl: {
-      type: "string",
-      label: "Gateway server URL",
-      description: "Where the dashboard's /api calls are relayed.",
-      default: "http://127.0.0.1:8741",
-    },
-    manageServer: {
-      type: "boolean",
-      label: "Run the gateway server",
-      description: "Start the dashboard's data server when it is not already listening, and stop it on unload.",
-      default: true,
-    },
-    serverEntry: {
-      type: "string",
-      label: "Gateway server entrypoint",
-      description: "serve.js from the Skill Gateway build. Must exist on the BB server machine.",
-      default: join(homedir(), ".local", "share", "skill-gateway", "dist", "serve.js"),
-    },
   });
 
   type Answer = z.infer<typeof answerSchema>;
 
   const callGatewayTool: GatewayToolCall = async (name, args) => {
-    const endpoint = "https://skills.inhouse.works/mcp";
     const credentials = readCredentials();
     const client = new Client({ name: "skill-gateway-bb-mentions", version: "0.1.0" });
     try {
-      await client.connect(new StreamableHTTPClientTransport(new URL(endpoint), { requestInit: { headers: { authorization: `Bearer ${credentials.bearer}`, "cf-access-client-id": credentials.id, "cf-access-client-secret": credentials.secret } } }));
+      await client.connect(new StreamableHTTPClientTransport(new URL(HOSTED_SKILLS_MCP), { requestInit: { headers: { authorization: `Bearer ${credentials.bearer}`, "cf-access-client-id": credentials.id, "cf-access-client-secret": credentials.secret } } }));
       const result: unknown = await client.callTool({ name, arguments: args }, undefined, { timeout: 10_000 });
       const record = result && typeof result === "object" ? result as Record<string, unknown> : {};
       const content = Array.isArray(record.content) ? record.content.flatMap((item: unknown) =>
@@ -179,170 +140,10 @@ export default async function plugin(bb: BbPluginApi) {
     "/status",
     async (context) => {
       const { gatewayEntry, libraryRoot } = await settings.get();
-      return context.json({ ok: true, gatewayEntry, libraryRoot: libraryRoot || null });
+      return context.json({ ok: true, gatewayEntry, libraryRoot: libraryRoot || null, management: HOSTED_SKILLS_MCP });
     },
     { auth: "token" },
   );
-
-    // The dashboard is the existing Svelte build, served same-origin so its
-  // relative asset paths and /api relay work inside BB's panel.
-  const CONTENT_TYPES: Record<string, string> = {
-    ".html": "text/html; charset=utf-8",
-    ".js": "text/javascript; charset=utf-8",
-    ".css": "text/css; charset=utf-8",
-    ".svg": "image/svg+xml",
-    ".json": "application/json",
-    ".woff2": "font/woff2",
-  };
-
-  async function dashboardFile(relativePath: string, root: string): Promise<Response | null> {
-    if (relativePath.includes("..")) return null;
-    try {
-      const bytes = readFileSync(join(root, relativePath));
-      const type = CONTENT_TYPES[extname(relativePath).toLowerCase()] ?? "application/octet-stream";
-      if (relativePath !== "index.html") return new Response(bytes, { headers: { "content-type": type } });
-      const html = bytes.toString("utf8").replace("</head>", `<script>${THEME_BRIDGE}</script></head>`);
-      return new Response(html, { headers: { "content-type": type } });
-    } catch {
-      return null;
-    }
-  }
-
-  // The dashboard's files are registered explicitly: the router has no wildcards.
-  // Settings are read once per load, so routes exist before the factory returns.
-  const { uiDir } = await settings.get();
-  const dashboardRoot = uiDir.replace(/\/+$/, "");
-  for (const relativePath of listFiles(dashboardRoot)) {
-    bb.http.route(
-      "GET",
-      `/ui/${relativePath}`,
-      async () => (await dashboardFile(relativePath, dashboardRoot)) ?? new Response("not found", { status: 404 }),
-      { auth: "local" },
-    );
-  }
-
-  // One relay path keeps the dashboard's many endpoints out of this plugin.
-  for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE"] as const) {
-    bb.http.route(
-      method,
-      "/api",
-      async (context) => {
-        const path = context.req.query("path") ?? "";
-        if (!path.startsWith("/api/") || path.includes("..")) {
-          return context.json({ error: "invalid_path" }, 400);
-        }
-        const { gatewayServerUrl } = await settings.get();
-        const base = gatewayServerUrl.replace(/\/+$/, "");
-        const body = method === "GET" || method === "DELETE" ? undefined : await context.req.arrayBuffer();
-        try {
-          const upstream = await fetch(`${base}${path}`, {
-            method,
-            ...(body ? { body, headers: { "content-type": context.req.header("content-type") ?? "application/json" } } : {}),
-            signal: AbortSignal.timeout(15_000),
-          });
-          const bytes = await upstream.arrayBuffer();
-          return new Response(bytes, {
-            status: upstream.status,
-            headers: { "content-type": upstream.headers.get("content-type") ?? "application/json" },
-          });
-        } catch (error) {
-          return context.json({ error: "gateway_unreachable", message: errorMessage(error), base }, 503);
-        }
-      },
-      { auth: "local" },
-    );
-  }
-
-  // The dashboard's data server: adopt one already listening (a developer may
-  // run it by hand), otherwise start it and stop it again on unload.
-  bb.background.service("gateway-server", {
-    async start(signal) {
-      const { manageServer, serverEntry, gatewayServerUrl, nodeBinary } = await settings.get();
-      if (manageServer === false) return;
-      const base = gatewayServerUrl.replace(/\/+$/, "");
-      if (await reachable(base, signal)) {
-        bb.log.info(`gateway server already listening at ${base}; leaving it alone`);
-        return;
-      }
-      if (!existsSync(serverEntry)) {
-        bb.log.warn(`gateway server entrypoint missing: ${serverEntry}`);
-        return;
-      }
-      const job = launchdJobForServer(serverEntry);
-      if (job) {
-        bb.log.warn(`gateway server is supervised by launchd job ${job.label} but not answering; not starting a second copy (launchctl kickstart -k gui/$(id -u)/${job.label})`);
-        return;
-      }
-      const child = spawn(nodeBinary, [serverEntry], {
-        cwd: dirname(serverEntry),
-        stdio: ["ignore", "pipe", "pipe"],
-        env: process.env,
-      });
-      child.stdout?.on("data", (chunk: Buffer) => bb.log.info(`gateway: ${chunk.toString().trim()}`));
-      child.stderr?.on("data", (chunk: Buffer) => bb.log.warn(`gateway: ${chunk.toString().trim()}`));
-      const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-
-      const ready = await waitUntilReachable(base, signal, child, exited);
-      if (!ready) {
-        bb.log.warn(`gateway server did not answer at ${base}`);
-        await stop(child, exited);
-        return;
-      }
-      bb.log.info(`started gateway server at ${base} (pid ${child.pid ?? "?"})`);
-
-      await new Promise<void>((resolve) => {
-        const finish = () => resolve();
-        signal.addEventListener("abort", finish, { once: true });
-        void exited.then(finish);
-      });
-      await stop(child, exited);
-    },
-  });
-
-  async function reachable(base: string, signal?: AbortSignal): Promise<boolean> {
-    try {
-      const response = await fetch(`${base}/api/settings`, { signal: AbortSignal.any([AbortSignal.timeout(1_500), ...(signal ? [signal] : [])]) });
-      return response.ok;
-    } catch {
-      return false;
-    }
-  }
-
-  async function waitUntilReachable(
-    base: string,
-    signal: AbortSignal,
-    child: ChildProcess,
-    exited: Promise<void>,
-  ): Promise<boolean> {
-    const deadline = Date.now() + SERVER_START_TIMEOUT_MS;
-    while (Date.now() < deadline) {
-      if (signal.aborted || child.exitCode !== null) return false;
-      if (await reachable(base, signal)) return true;
-      await Promise.race([sleep(250, signal), exited]);
-    }
-    return false;
-  }
-
-  async function stop(child: ChildProcess, exited: Promise<void>): Promise<void> {
-    if (child.exitCode !== null) return;
-    child.kill("SIGTERM");
-    const escalated = await Promise.race([exited.then(() => true), sleep(SERVER_STOP_TIMEOUT_MS).then(() => false)]);
-    if (!escalated) child.kill("SIGKILL");
-  }
-
-  function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-    return new Promise((resolve) => {
-      const timer = setTimeout(resolve, ms);
-      signal?.addEventListener(
-        "abort",
-        () => {
-          clearTimeout(timer);
-          resolve();
-        },
-        { once: true },
-      );
-    });
-  }
 
   bb.cli.register({
     name: "skill-gateway",
@@ -366,14 +167,15 @@ export default async function plugin(bb: BbPluginApi) {
             "Usage:",
             "  bb skill-gateway status [--json]",
             '  bb skill-gateway select [--json] \'{"prompt":"…","sessionId":"…"}\'',
+            "Manage skills at https://skills.inhouse.works",
           ].join("\n"),
         };
       }
       if (command === "status") {
-        const value = { gatewayEntry, libraryRoot: libraryRoot || null };
+        const value = { gatewayEntry, libraryRoot: libraryRoot || null, management: "https://skills.inhouse.works" };
         return {
           exitCode: 0,
-          stdout: json ? JSON.stringify(value) : `entrypoint: ${value.gatewayEntry}\nlibrary: ${value.libraryRoot ?? "(gateway default)"}`,
+          stdout: json ? JSON.stringify(value) : `entrypoint: ${value.gatewayEntry}\nlibrary: ${value.libraryRoot ?? "(gateway default)"}\nmanage: ${value.management}`,
         };
       }
       if (command === "select") {
@@ -392,30 +194,6 @@ export default async function plugin(bb: BbPluginApi) {
       return { exitCode: 1, stderr: "unknown command; run `bb skill-gateway status`" };
     },
   });
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-/** Every file under the dashboard build, as `/`-joined relative paths. */
-function listFiles(root: string): string[] {
-  const files: string[] = [];
-  const walk = (directory: string): void => {
-    let entries;
-    try {
-      entries = readdirSync(directory, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      const full = join(directory, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else files.push(relative(root, full).split(sep).join("/"));
-    }
-  };
-  walk(root);
-  return files;
 }
 
 function parseJson(value: string): unknown {

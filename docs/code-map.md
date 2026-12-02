@@ -8,7 +8,7 @@ Routing index only: implementation files remain authoritative. Runtime paths and
 - **BB-owned selection:** [`src/select.ts`](../src/select.ts) is the provider-neutral entry (`selectSkill`, `selectFromStdin`) over [`src/jev-skill-suggestion.ts`](../src/jev-skill-suggestion.ts); [`bb-plugin/server.ts`](../bb-plugin/server.ts) exposes it to BB over an authenticated route; [`extensions/jev-skill-suggestion-bb.ts`](../extensions/jev-skill-suggestion-bb.ts) is the Pi adapter that keeps the roster and attaches the advisory tag.
 - **Prompt injection:** [`src/prompt-hook.ts:63`](../src/prompt-hook.ts#L63) coordinates shortlist search, gate decision, formatting, and query logging. [`src/skill-gate.ts:24`](../src/skill-gate.ts#L24) owns the Jev request/decision; [`src/pi-gate-telemetry.ts`](../src/pi-gate-telemetry.ts) formats Pi diagnostics; [`src/secrets.ts:96`](../src/secrets.ts#L96) owns the TypeSafe key; [`src/query-log.ts:41`](../src/query-log.ts#L41) records prompt/follow-up events.
 - **Usage evidence:** [`src/usage-events.ts:12`](../src/usage-events.ts#L12) appends gate/load telemetry; [`src/skill-load-hook.ts:12`](../src/skill-load-hook.ts#L12) verifies non-Pi skill reads, while the Pi adapter tracks reads against each active user-message turn; [`src/usage-turn-dataset.ts`](../src/usage-turn-dataset.ts) owns exact turn joins; `scripts/build-usage-turn-dataset.ts` is its CLI wrapper. [`src/skill-usage-feedback.ts`](../src/skill-usage-feedback.ts) searches linked turns and appends private feedback snapshots; the CLI entrypoint is `src/skill-usage-feedback-cli.ts`.
-- **MCP and dashboard:** [`src/mcp.ts:184`](../src/mcp.ts#L184) owns skill-library and usage-feedback MCP tools; [`src/http-mcp.ts:16`](../src/http-mcp.ts#L16) exposes them over loopback HTTP; [`src/serve.ts:160`](../src/serve.ts#L160) serves the local dashboard and API. UI source lives in `src/ui/`.
+- **MCP:** [`src/mcp.ts:184`](../src/mcp.ts#L184) owns skill-library and usage-feedback MCP tools; [`src/http-mcp.ts:16`](../src/http-mcp.ts#L16) exposes them over loopback HTTP. [`src/serve.ts`](../src/serve.ts) no longer serves the dashboard; its listener answers that the dashboard is retired. UI source remains in `src/ui/` and is not routed.
 - **Host adapters:** [`src/picker-contract.ts:4`](../src/picker-contract.ts#L4) is shared by `extensions/skill-gateway.ts` and its Pi extension tests. The Pi extension owns the footer status and `/skill-gate` detail view. The Codex pointer implementation is [`src/codex-pointers.ts:27`](../src/codex-pointers.ts#L27), invoked by `scripts/sync-codex-skill-pointers.ts`.
 - **Library maintenance/evaluation:** [`src/scan.ts:27`](../src/scan.ts#L27) scans skill sources; [`src/check.ts:13`](../src/check.ts#L13) checks declared targets; [`src/holdout.ts:40`](../src/holdout.ts#L40) scores the holdout fixture.
 
@@ -19,7 +19,7 @@ Routing index only: implementation files remain authoritative. Runtime paths and
 | `src/` | TypeScript runtime, reusable logic, and service entrypoints. `src/ui/` is the Svelte dashboard. |
 | `test/` | Node tests, generally paired with the source module they exercise. |
 | `extensions/` | Pi host extension. `jev-skill-suggestion-bb.ts` is the BB-backed adapter. |
-| `bb-plugin/` | BB plugin that owns per-message selection and the dashboard panel. |
+| `bb-plugin/` | BB plugin that owns per-message selection and hosted composer mentions. The dashboard panel is retired. |
 | `.agents/plugins/skill-gateway/` | Packaged plugin metadata, hooks, MCP configuration, and launcher. |
 | `skills/gateway/` | Agent-facing gateway skill and its index. Other tracked `skills/` files are evaluation fixtures/catalog material, not the private skill library. |
 | `scripts/` | Build-time page rendering, Codex pointer synchronization, and local usage-dataset CLI. |
@@ -33,7 +33,7 @@ Routing index only: implementation files remain authoritative. Runtime paths and
 - **Turn feedback labels:** use `src/skill-usage-feedback.ts` for exact-turn search, validation, and append-only snapshots; expose both MCP and CLI interfaces. Check the feedback module, CLI, and MCP tool tests.
 - **Picker behavior:** change `src/picker-contract.ts` with `extensions/skill-gateway.ts`; check `test/picker-contract.test.ts` and `test/pi-extension.test.ts`.
 - **BB-owned selection:** change `src/select.ts` and `bb-plugin/server.ts` together; check `test/select.test.ts` and `test/bb-skill-adapter.test.ts`, then rebuild `dist/select.js` and `bb plugin build bb-plugin`.
-- **Dashboard in BB:** `npm run build:ui:bb` writes `dist/ui-bb` with the plugin's base path; `bb-plugin/app.tsx` registers the panel and `bb-plugin/server.ts` serves those files plus the `/api` relay. `src/ui/api.ts` is the only place the dashboard chooses direct versus relayed requests.
+- **Dashboard in BB:** retired. `bb-plugin/app.tsx` registers no panel. `bb-plugin/server.ts` keeps `/select`, `/status`, and hosted mentions, and does not relay `/api` or start `serve.js`. Manage skills at `https://skills.inhouse.works`.
 - **HTTP/MCP/UI behavior:** trace `src/http-mcp.ts`, `src/mcp.ts`, `src/serve.ts`, and `src/ui/`; check the corresponding MCP, HTTP, serve, and picker-HTTP tests.
 - **Build/deployment:** `package.json`, `tsconfig.json`, and `vite.config.ts` define output layout. `dist/search.js` is invoked by the prompt hook and gateway skill; `dist/http-mcp.js` is invoked by the package script and plugin launcher; `dist/skill-usage-feedback-cli.js` is the global CLI fallback. Preserve these entrypoints unless updating every consumer.
 
@@ -41,21 +41,9 @@ The flat source/test layout is deliberate for now: module paths are small and co
 
 ## Panel theming
 
-`bb-plugin/components/themed-dashboard.tsx` reads the host's theme tokens from
-`document.documentElement` and posts them into the dashboard frame, re-reading
-on theme, style, and `prefers-color-scheme` changes. `bb-plugin/server.ts`
-injects the receiving script into `index.html` and maps tokens onto the
-dashboard's own variables (`--paper`/`--sidebar` ← `--canvas`, `--ink` ← `--ink`,
-`--line` ← `--border`, `--active` ← `--accent`). `src/ui/app.css` derives every
-neutral from `--ink` and `--paper` so one mapping covers light and dark; its
-`:root` hexes are the standalone defaults used outside BB.
-
-The panel's navigation belongs to BB: the plugin registers one fixed tab per
-dashboard view (`Skills`, `Router`, `Analytics`, `Settings`) with
-`context: { kind: "nav-panel" }`, and each frame loads
-`?embedded=1&view=<view>`. `App.svelte` drops its own sidebar when `embedded`
-is set, so the host header is the only chrome. The rail icon is `Target`
-(the gateway picks one skill); it is not used by another plugin.
+The BB panel is retired, so `bb-plugin/app.tsx` registers no tabs and
+`bb-plugin/server.ts` no longer injects a theme bridge. The old frame helper
+remains in `bb-plugin/components/themed-dashboard.tsx` and is not mounted.
 
 ## Decision ledger
 
@@ -107,14 +95,7 @@ are missing or duplicated; a report that shows it is a data problem, not a
 decline. Tests in `test/prompt-hook.test.ts` and
 `test/select.test.ts` assert both writers stay inside `MODEL_PHASES`.
 
-The plugin's `gateway-server` background service owns the dashboard's data
-server: it probes `gatewayServerUrl`, adopts a server that already answers,
-otherwise spawns `serverEntry`, waits for `/api/settings`, and terminates the
-child it started when the service is aborted (reload, disable, shutdown).
-`manageServer: false` leaves the server entirely to the user.
-
-`bb-plugin/server-supervision.ts` answers whether a LaunchAgent already runs that
-entrypoint; when one does, the plugin treats the server as managed elsewhere and
-never starts a second copy. Only a plist whose program arguments name the
-configured `serve.js` counts, so the gateway's MCP LaunchAgent does not disable
-management.
+The plugin no longer has a `gateway-server` background service, so loading or
+unloading it does not start or stop a dashboard listener. A LaunchAgent that
+already runs `serve.js` is outside this plugin. `bb-plugin/server-supervision.ts`
+still answers whether a plist names that entrypoint; the plugin does not call it.

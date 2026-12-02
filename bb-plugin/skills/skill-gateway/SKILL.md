@@ -9,7 +9,12 @@ The host skill roster stays visible. For each user message, BB may add one
 relevance tag. The tag names one skill, or says that no skill in the roster
 appears relevant. You can ignore the tag.
 
-Use this skill to search the library or to inspect a selection decision.
+Composer skill mentions list and load through `https://skills.inhouse.works/mcp`.
+Manage skills at `https://skills.inhouse.works`.
+
+The BB dashboard panel, its `/ui` and `/api` relay, and the plugin's copy of
+the local data server are retired. This plugin does not start or stop a
+server on port 8741.
 
 ## Inspect the plugin
 
@@ -18,16 +23,8 @@ bb skill-gateway status --json
 ```
 
 Reports the select entrypoint and library root. Both paths must exist on the
-BB server machine; selection reads skill files there.
-
-## The dashboard's data server
-
-The plugin runs `serve.js` itself as a background service: it adopts a server
-already listening on `gatewayServerUrl`, starts one when the port is idle, and
-stops it on unload. If a LaunchAgent already runs that `serve.js`, the plugin
-leaves the server to launchd and never starts a second copy. `bb plugin config
-skill-gateway set manageServer false` hands the job back to you
-(`node ~/.local/share/skill-gateway/dist/serve.js`).
+BB server machine when selection reads skill files there. Selection does not
+create that directory.
 
 ## Select for a prompt by hand
 
@@ -36,9 +33,7 @@ echo '{"prompt":"fix the flaky upload test","sessionId":"manual","threadId":"thr
 bb skill-gateway select --json "$(cat /tmp/req.json)"
 ```
 
-`threadId` is optional and only used for the ledger: the panel leads with the
-decisions recorded for the thread it is showing, so an adapter that knows its
-thread passes it through.
+`threadId` is optional and only used for the ledger.
 
 Returns `{name, context, reason, inline, latency_ms, candidates}`. `name` is
 `null` when Jev rejects the prompt, no candidate matched, or selection failed;
@@ -51,15 +46,5 @@ lookup fails. `inline` is false.
 - Selection needs the TypeSafe key on the server machine. Without it the
   answer is `credential_unavailable` and no tag is added.
 - Prompt and candidate excerpts are sent to TypeSafe. Nothing is logged here.
-- Every selection writes one `gate_decision` row to the ledger. The panel's
-  Selection view leads with the thread BB is showing, then all hosts; that view
-  is the only place a suggestion and its reason are visible on this side, since
-  Pi's statusline and its custom messages never reach BB's timeline.
+- Every selection writes one `gate_decision` row to the ledger.
 - HTTP route `/select` requires the plugin token: `bb plugin token skill-gateway`.
-
-## Surfaces
-
-- `experimental_appOverlay` `injection-chip`: a chip on the composer's context-ring row stating the newest decision for the open thread (`ce-work 12:41` / `No skill 12:38`), and the last four turns on hover. It positions itself from the measured `[aria-label^="Context window"]` box (falling back to the old corner when a thread has no composer), reads `GET /api/injection?thread=<id>&limit=4` every 2.5 s, and polls only while a thread route is open.
-- `navPanel` `dashboard` + fixed tabs: the full Selection history, led by *This thread*.
-
-Both resolve the thread through `useThreadId()` in `thread.ts`, which reads the route's `threadId` and otherwise falls back to the last thread the overlay saw — a plugin panel has its own route, so route context alone loses the thread as soon as the panel opens.

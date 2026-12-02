@@ -14,6 +14,9 @@ describe("scan", () => {
     const manager = join(home, ".skills-manager", "skills", "vault");
     mkdirSync(manager, { recursive: true });
     writeFileSync(join(manager, "SKILL.md"), "---\nname: vault\ndescription: keep secrets\n---\n", "utf8");
+    const previous = process.env.SKILL_GATEWAY_ALLOW_LIBRARY_GATHER;
+    process.env.SKILL_GATEWAY_ALLOW_LIBRARY_GATHER = "1";
+    try {
     const report = gather(home);
     const library = libraryDir(home);
     assert.deepEqual(report.imported, ["calendar", "vault"]);
@@ -35,5 +38,9 @@ describe("scan", () => {
     assert.equal(again.duplicates[0]?.kept, "Cursor");
     assert.equal(again.duplicates[0]?.place, "Claude");
     assert.deepEqual(again.imported, []);
+    } finally {
+      if (previous === undefined) delete process.env.SKILL_GATEWAY_ALLOW_LIBRARY_GATHER;
+      else process.env.SKILL_GATEWAY_ALLOW_LIBRARY_GATHER = previous;
+    }
   });
 });
