@@ -2,7 +2,8 @@
   "mcpServers": {
     "skill_gateway": {
       "type": "http",
-      "url": "http://127.0.0.1:8742/mcp"
+      "url": "https://skills.inhouse.works/mcp",
+      "http_headers_helper": "node \"$HOME/.codex/plugins/cache/skill-gateway-local/skill-gateway/0.2.0/scripts/hosted-headers.mjs\""
     }
   }
 }

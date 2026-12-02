@@ -1,10 +1,13 @@
+import { useFixtureCredentials } from "./fixtures/pi-credentials.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import extension, { applyBackslashCompletion, fixedHeightAutocompleteItems } from "../extensions/skill-gateway.ts";
+import extension, { applyBackslashCompletion, fixedHeightAutocompleteItems, parseSuggestions, resolveHostedSelection } from "../extensions/skill-gateway.ts";
 import { promptDigest } from "../src/usage-events.ts";
+
+useFixtureCredentials();
 
 describe("Pi skill picker extension", () => {
   it("registers live backslash autocomplete and input dispatch", () => {
@@ -27,6 +30,22 @@ describe("Pi skill picker extension", () => {
     assert.deepEqual(events.sort(), ["agent_start", "before_agent_start", "input", "message_start", "resources_discover", "session_start", "tool_execution_end", "tool_execution_start", "turn_end"]);
     const discovered = handlers.get("resources_discover")!({ cwd: process.cwd(), reason: "startup" }) as { skillPaths: string[] };
     assert.ok(discovered.skillPaths.length > 0, "the private library roots are registered with Pi's native resource loader");
+  });
+
+  it("reads hosted skill lists and rejects tool errors", () => {
+    assert.deepEqual(parseSuggestions({ structuredContent: { result: [{ name: "roma", description: "Tasks" }] } }), { results: [{ name: "roma", description: "Tasks" }] });
+    assert.throws(() => parseSuggestions({ isError: true }), /gateway rejected/);
+    assert.throws(() => parseSuggestions({ structuredContent: { result: {} } }), /invalid suggestion/);
+  });
+
+  it("loads selected instructions through hosted MCP and preserves the request", async () => {
+    const calls: unknown[] = [];
+    const client = { async callTool(args: unknown) { calls.push(args); return { structuredContent: { result: "HOSTED ROMA INSTRUCTIONS" } }; } };
+    const result = await resolveHostedSelection(client as never, "roma", "Please use \\roma today", { name: "roma", start: 11, end: 16 });
+    assert.deepEqual(calls, [{ name: "load_skill", arguments: { skill_id: "roma" } }]);
+    assert.match(result, /HOSTED ROMA INSTRUCTIONS/);
+    assert.match(result, /Please use  today/);
+    await assert.rejects(resolveHostedSelection({ async callTool() { return { isError: true }; } } as never, "roma", "\\roma", { name: "roma", start: 0, end: 5 }), /could not load/);
   });
 
   it("adds one space after a selected skill and preserves existing suffix text", () => {

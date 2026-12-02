@@ -1,3 +1,4 @@
+import { useFixtureCredentials } from "./fixtures/pi-credentials.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +9,8 @@ import { searchSkillUsageTurns } from "../src/skill-usage-feedback.ts";
 import { promptDigest } from "../src/usage-events.ts";
 
 const envKeys = ["SKILL_GATEWAY_EVENTS", "SKILL_GATEWAY_LOG", "SKILL_GATEWAY_FEEDBACK", "SKILL_GATEWAY_ROOT", "SKILL_GATEWAY_USER"] as const;
+
+useFixtureCredentials();
 
 describe("Pi queued prompt feedback", () => {
   it("registers a queued prompt as its own turn and links later skill reads to it", async () => {
