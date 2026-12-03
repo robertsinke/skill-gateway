@@ -1,13 +1,13 @@
 # Skills MCP plugin
 
-Local skill discovery for agents that need to search a private skill library without publishing that library.
+Clients for the hosted skills MCP at `https://skills.inhouse.works/mcp`, the only skill source: a BB plugin (composer mentions and per-message selection), a Pi extension, and a Codex plugin. The hosted catalog lives in [robertsinke/skills](https://github.com/robertsinke/skills). There is no local skill library or fallback: when the hosted server is unreachable these clients fail with a clear error.
 
 ## What it provides
 
 - TypeScript search, ranking, exact-name lookup, and holdout scoring.
 - A prompt hook that returns a short skill shortlist.
 - MCP tools for searching and reading skills.
-- A loopback HTTP MCP server and a small local dashboard.
+- A BB plugin (`bb skills-mcp`) that adds one advisory skill tag per message and serves `~` composer mentions.
 - Optional Codex plugin packaging with an MCP Apps result widget.
 
 The repository contains the gateway code and public test fixtures. Your personal skill library stays outside the repository. Runtime roots are selected from `SKILL_GATEWAY_ROOT`, the local skills-manager directory, and the standard agent skill directories. See [the code map](docs/code-map.md) for module ownership and change-impact paths.
@@ -22,13 +22,7 @@ npm run build
 npm test
 ```
 
-Start the local MCP endpoint:
-
-```sh
-SKILL_GATEWAY_ROOT="$PWD" npm run start:mcp:http
-```
-
-The endpoint binds to `127.0.0.1:8742`. It is intended for local use. Do not expose it directly to the internet; put authentication and a private tunnel in front of it first.
+The old loopback MCP server (`127.0.0.1:8742`, `npm run start:mcp:http`) is retired and no longer run. Its code stays for tests and the legacy Codex pointers.
 
 ## Codex plugin
 
@@ -51,11 +45,15 @@ The prompt hook searches the local library first, then sends the current user pr
 
 Pi now uses the [original Jev skill-suggestion trial](docs/jev-skill-suggestion-pi-trial.md) through a personal default-on loader. It ranks the whole roster and adds one ignorable relevance tag, or none; its active session bypasses the legacy prompt hook below.
 
+## Reading hosted skills
+
+Pi, the BB composer mentions and the hosted catalog read skills through the MCP skills extension: `skills/list` for names, descriptions and URIs (paged, 100 per page), and `resources/read` on a `skill://…/SKILL.md` URI for the text. The shared client is `src/skills-extension.ts`; `bb-plugin/skills-extension.ts` is an identical copy because the plugin cannot import from outside its directory (a test keeps them equal). The server still offers `list_skills` and `load_skill` to clients that do not announce the extension.
+
 ## BB-owned selection
 
 Selection can live in BB instead of the harness: the [BB plugin](bb-plugin/) owns the decision, and a host adapter keeps its provider's skill roster and passes on one ignorable tag. Today the adapter is Pi (`--jev-via-bb`), which covers Codex models and Cursor ACP because both run through Pi.
 
-The flow is one request per user message: Pi posts the prompt to `POST /api/v1/plugins/skills-mcp/http/select`, the plugin runs `dist/select.js` on the BB server, and the gateway calls `suggest_skills` on the Inhouse skills MCP. It injects the first suggestion as one advisory tag and lists other suggestions in the result reason. The adapter leaves Pi's native skill roster in place. On missing credentials, network errors, HTTP errors, invalid responses, or timeout, local BM25 ranks the manager library without TypeSafe. A valid empty response adds no tag. The prompt is sent to the MCP service.
+The flow is one request per user message: Pi posts the prompt to `POST /api/v1/plugins/skills-mcp/http/select`, the plugin runs `dist/select.js` on the BB server, and the gateway calls `suggest_skills` on the Inhouse skills MCP. It injects the first suggestion as one advisory tag and lists other suggestions in the result reason. The adapter leaves Pi's native skill roster in place. On missing credentials, network errors, HTTP errors, invalid responses, or timeout, selection fails with an error and adds no tag; nothing is ranked locally. A valid empty response adds no tag. The prompt is sent to the MCP service.
 
 The selector reads `~/.config/skills-mcp/api_key` and `~/.config/skills-mcp/cf_access` (header lines, environment assignments, or two unlabeled lines). `SKILLS_MCP_URL` overrides `https://skills.inhouse.works/mcp`. The call has a seven-second total timeout. Explicit skill mentions bypass selection.
 
@@ -74,7 +72,7 @@ The composer chip and the Selection panel read the dashboard listener, so both a
 
 Cursor's agent process advertises its own skills, and Pi cannot suppress that from the adapter: measured with a sentinel skill, `cursor-agent` listed it by name in a plain run, and `CURSOR_CONFIG_DIR` isolation still listed every skill. Only an isolated `HOME` removes them, which also removes authentication. Hiding one skill does work: adding `disable-model-invocation: true` to its `SKILL.md` dropped it from the roster while the other sentinel stayed. Pi keeps the roster it serves. Cursor models still list their own skills as well, which this adapter does not control.
 
-The selection core is `src/select.ts` (`selectSkill`, plus the `select.js` stdin entrypoint). Rebuild with `npm run build` and redeploy `dist/` before relying on it: the plugin shells out to `~/.local/share/skill-gateway/dist/select.js` by default. Both the entrypoint and the library are read on the BB server machine, so a thread whose Pi session runs on another host needs that host's files shared first. Roll back with `--jev-via-bb=false` (local chooser returns) or `bb plugin disable skill-gateway`.
+The selection core is `src/select.ts` (`selectSkill`, plus the `select.js` stdin entrypoint). Rebuild with `npm run build` and redeploy `dist/` before relying on it: the plugin shells out to `~/.local/share/skill-gateway/dist/select.js` by default. Both the entrypoint and the library are read on the BB server machine, so a thread whose Pi session runs on another host needs that host's files shared first. Roll back with `--jev-via-bb=false` (local chooser returns) or `bb plugin disable skills-mcp`.
 
 The legacy prompt hook retains a per-skill reranking experiment in the local hooks manifest. When not bypassed by the original-Jev trial, it uses a stable 50/50 session split: control retains the gated shortlist; the approved conservative treatment uses `relevance-v2` at `0.1`. This remains exploratory, not independently validated evidence of improved selection. See [the rerank experiment notes](docs/skill-rerank-experiment.md) for decision framing, limitations, logged signals, and privacy.
 
