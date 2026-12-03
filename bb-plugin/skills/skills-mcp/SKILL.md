@@ -1,9 +1,9 @@
 ---
-name: skill-gateway
-description: The skill library is selected per message by Skill Gateway. Use this when you need to search the library, read a skill, or check why no skill was suggested.
+name: skills-mcp
+description: The skill library is selected per message by Skills MCP. Use this when you need to search the library, read a skill, or check why no skill was suggested.
 ---
 
-# Skill Gateway (BB plugin)
+# Skills MCP (BB plugin)
 
 The host skill roster stays visible. For each user message, BB may add one
 relevance tag. The tag names one skill, or says that no skill in the roster
@@ -19,7 +19,7 @@ server on port 8741.
 ## Inspect the plugin
 
 ```bash
-bb skill-gateway status --json
+bb skills-mcp status --json
 ```
 
 Reports the select entrypoint and library root. Both paths must exist on the
@@ -30,7 +30,7 @@ create that directory.
 
 ```bash
 echo '{"prompt":"fix the flaky upload test","sessionId":"manual","threadId":"thr_…"}' > /tmp/req.json
-bb skill-gateway select --json "$(cat /tmp/req.json)"
+bb skills-mcp select --json "$(cat /tmp/req.json)"
 ```
 
 `threadId` is optional and only used for the ledger.
@@ -47,4 +47,4 @@ lookup fails. `inline` is false.
   answer is `credential_unavailable` and no tag is added.
 - Prompt and candidate excerpts are sent to TypeSafe. Nothing is logged here.
 - Every selection writes one `gate_decision` row to the ledger.
-- HTTP route `/select` requires the plugin token: `bb plugin token skill-gateway`.
+- HTTP route `/select` requires the plugin token: `bb plugin token skills-mcp`.

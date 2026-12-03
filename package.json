@@ -1,5 +1,5 @@
 {
-  "name": "skill-gateway",
+  "name": "skills-mcp-plugin",
   "private": true,
   "type": "module",
   "engines": {
@@ -17,7 +17,7 @@
     "test": "npm run build:ui && node --experimental-strip-types --test test/**/*.test.ts",
     "test:pi-smoke": "SKILL_GATEWAY_PI_SMOKE=1 node --experimental-strip-types --test test/pi-hosted-startup.smoke.ts",
     "typecheck": "tsc --noEmit && svelte-check --tsconfig src/ui/tsconfig.json",
-    "build:ui:bb": "SKILL_GATEWAY_UI_BASE=/api/v1/plugins/skill-gateway/http/ui/ SKILL_GATEWAY_UI_OUT=../../dist/ui-bb vite build"
+    "build:ui:bb": "SKILL_GATEWAY_UI_BASE=/api/v1/plugins/skills-mcp/http/ui/ SKILL_GATEWAY_UI_OUT=../../dist/ui-bb vite build"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.1",
