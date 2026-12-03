@@ -13,7 +13,8 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { readCredentials } from "./skills-mcp";
-import { createSkillMentionProvider, type GatewayToolCall } from "./skill-mention";
+import { createSkillMentionProvider, type SkillsSource } from "./skill-mention";
+import { listSkillEntries, readSkillText } from "./skills-extension";
 import { z } from "zod";
 
 const MAX_PROMPT_CHARS = 32_000;
@@ -57,29 +58,22 @@ export default async function plugin(bb: BbPluginApi) {
 
   type Answer = z.infer<typeof answerSchema>;
 
-  const callGatewayTool: GatewayToolCall = async (name, args) => {
+  const withHostedClient = async <T>(run: (client: Client) => Promise<T>): Promise<T> => {
     const credentials = readCredentials();
     const client = new Client({ name: "skill-gateway-bb-mentions", version: "0.1.0" });
     try {
       await client.connect(new StreamableHTTPClientTransport(new URL(HOSTED_SKILLS_MCP), { requestInit: { headers: { authorization: `Bearer ${credentials.bearer}`, "cf-access-client-id": credentials.id, "cf-access-client-secret": credentials.secret } } }));
-      const result: unknown = await client.callTool({ name, arguments: args }, undefined, { timeout: 10_000 });
-      const record = result && typeof result === "object" ? result as Record<string, unknown> : {};
-      const content = Array.isArray(record.content) ? record.content.flatMap((item: unknown) =>
-        item && typeof item === "object" && "type" in item && item.type === "text" && "text" in item && typeof item.text === "string"
-          ? [{ type: "text", text: item.text }]
-          : [],
-      ) : [];
-      return {
-        isError: record.isError === true,
-        content,
-        structuredContent: record.structuredContent,
-      };
+      return await run(client);
     } finally {
       await client.close().catch(() => {});
     }
   };
+  const hostedSkills: SkillsSource = {
+    list: () => withHostedClient((client) => listSkillEntries(client, { timeout: 10_000 })),
+    read: (uri) => withHostedClient((client) => readSkillText(client, uri, { timeout: 10_000 })),
+  };
 
-  bb.ui.registerMentionProvider(createSkillMentionProvider(callGatewayTool));
+  bb.ui.registerMentionProvider(createSkillMentionProvider(hostedSkills));
 
   async function select(
     request: z.infer<typeof requestSchema>,

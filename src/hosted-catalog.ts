@@ -2,10 +2,11 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { readCredentials } from "./hosted-credentials.ts";
 import { rank, type Document } from "./rank.ts";
+import { listSkillEntries } from "./skills-extension.ts";
 
 export const HOSTED_SKILLS_MCP = "https://skills.inhouse.works/mcp";
 
-export type HostedSkill = { name: string; description: string };
+export type HostedSkill = { name: string; description: string; uri: string };
 
 export class HostedCatalogError extends Error {
   constructor(message: string) {
@@ -22,29 +23,16 @@ export function publicError(error: unknown): string {
     .replace(/cf-access-client-id['":=\s]+\S+/gi, "cf-access-client-id [redacted]");
 }
 
-export function parseHostedSkills(result: unknown): HostedSkill[] {
-  if (!result || typeof result !== "object") throw new HostedCatalogError("Hosted skill catalog returned an invalid response.");
-  const response = result as { isError?: unknown; structuredContent?: unknown };
-  if (response.isError) throw new HostedCatalogError("Hosted skill catalog rejected list_skills.");
-  const data = response.structuredContent as { result?: unknown } | undefined;
-  if (!data || !Array.isArray(data.result)) throw new HostedCatalogError("Hosted skill catalog returned an invalid skill list.");
-  return data.result.flatMap((item) => {
-    if (!item || typeof item !== "object") return [];
-    const row = item as { name?: unknown; description?: unknown };
-    if (typeof row.name !== "string" || !row.name.trim()) return [];
-    return [{ name: row.name.trim(), description: typeof row.description === "string" ? row.description : "" }];
-  });
-}
-
 export function rankHostedSkills(query: string, skills: HostedSkill[], limit = 5): HostedSkill[] {
   const documents: Document[] = skills.map((skill) => ({
     name: skill.name,
     description: skill.description,
-    path: skill.name,
+    path: skill.uri,
   }));
   return rank(query, documents, limit).map((hit) => ({
     name: hit.document.name,
     description: hit.document.description,
+    uri: hit.document.path,
   }));
 }
 
@@ -62,8 +50,7 @@ export async function listHostedSkills(url = HOSTED_SKILLS_MCP): Promise<HostedS
   });
   try {
     await client.connect(transport);
-    const result: unknown = await client.callTool({ name: "list_skills", arguments: {} }, undefined, { timeout: 10_000 });
-    const skills = parseHostedSkills(result);
+    const skills = await listSkillEntries(client, { timeout: 10_000 });
     if (skills.length === 0) throw new HostedCatalogError(`Hosted skill catalog at ${url} returned no skills.`);
     return skills;
   } catch (error) {
