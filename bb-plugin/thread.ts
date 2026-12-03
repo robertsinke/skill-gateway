@@ -1,6 +1,6 @@
 import { useBbContext } from "@get-bb/plugin-sdk/app";
 
-const KEY = "skill-gateway:last-thread";
+const KEY = "skills-mcp:last-thread";
 
 /**
  * The thread a surface should describe. The SDK documents `threadId` from the

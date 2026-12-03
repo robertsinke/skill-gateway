@@ -19,7 +19,7 @@ test("posts one message to the BB plugin and returns its selection", async () =>
 
   assert.equal(selection.name, "flaky-test-fixer");
   assert.equal(selection.context, "<skill_relevance/>");
-  assert.equal(seen!.url, "http://127.0.0.1:1/api/v1/plugins/skill-gateway/http/select");
+  assert.equal(seen!.url, "http://127.0.0.1:1/api/v1/plugins/skills-mcp/http/select");
   assert.deepEqual(seen!.body, { prompt: "stabilize the upload test", sessionId: "s1", cwd: "/tmp" });
 });
 

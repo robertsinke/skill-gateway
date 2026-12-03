@@ -1,7 +1,7 @@
-// bb-plugin-skill-gateway — the skill-selection decision lives in BB.
+// bb-plugin-skills-mcp — the skill-selection decision lives in BB.
 //
 // A host adapter posts one user message here and keeps its skill roster.
-// This plugin runs the Skill Gateway entrypoint and returns its context
+// This plugin runs the Skills MCP entrypoint and returns its context
 // unchanged. That context is one ignorable relevance tag, or empty when
 // lookup fails. Skill management is https://skills.inhouse.works.
 // The dashboard panel, its file routes, and the local data server are retired.
@@ -43,8 +43,8 @@ export default async function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
     gatewayEntry: {
       type: "string",
-      label: "Skill Gateway select entrypoint",
-      description: "select.js from the Skill Gateway build. Must exist on the BB server machine.",
+      label: "Skills MCP select entrypoint",
+      description: "select.js from the Skills MCP build. Must exist on the BB server machine.",
       default: join(homedir(), ".local", "share", "skill-gateway", "dist", "select.js"),
     },
     libraryRoot: {
@@ -60,7 +60,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   const withHostedClient = async <T>(run: (client: Client) => Promise<T>): Promise<T> => {
     const credentials = readCredentials();
-    const client = new Client({ name: "skill-gateway-bb-mentions", version: "0.1.0" });
+    const client = new Client({ name: "skills-mcp-bb-mentions", version: "0.1.0" });
     try {
       await client.connect(new StreamableHTTPClientTransport(new URL(HOSTED_SKILLS_MCP), { requestInit: { headers: { authorization: `Bearer ${credentials.bearer}`, "cf-access-client-id": credentials.id, "cf-access-client-secret": credentials.secret } } }));
       return await run(client);
@@ -140,14 +140,14 @@ export default async function plugin(bb: BbPluginApi) {
   );
 
   bb.cli.register({
-    name: "skill-gateway",
+    name: "skills-mcp",
     summary: "Skill gateway selection: status and one-off select",
     commands: [
-      { name: "status", summary: "Show the configured select entrypoint and library root", usage: "bb skill-gateway status [--json]" },
+      { name: "status", summary: "Show the configured select entrypoint and library root", usage: "bb skills-mcp status [--json]" },
       {
         name: "select",
         summary: "Select one skill for a prompt (JSON on stdin)",
-        usage: 'bb skill-gateway select [--json] \'{"prompt":"…","sessionId":"…"}\'',
+        usage: 'bb skills-mcp select [--json] \'{"prompt":"…","sessionId":"…"}\'',
       },
     ],
     async run(argv, context) {
@@ -159,8 +159,8 @@ export default async function plugin(bb: BbPluginApi) {
           exitCode: 0,
           stdout: [
             "Usage:",
-            "  bb skill-gateway status [--json]",
-            '  bb skill-gateway select [--json] \'{"prompt":"…","sessionId":"…"}\'',
+            "  bb skills-mcp status [--json]",
+            '  bb skills-mcp select [--json] \'{"prompt":"…","sessionId":"…"}\'',
             "Manage skills at https://skills.inhouse.works",
           ].join("\n"),
         };
@@ -185,7 +185,7 @@ export default async function plugin(bb: BbPluginApi) {
             : `${result.answer.name ?? "(none)"} — ${result.answer.reason} (${result.answer.latency_ms}ms; session ${context.threadId ?? "n/a"})`,
         };
       }
-      return { exitCode: 1, stderr: "unknown command; run `bb skill-gateway status`" };
+      return { exitCode: 1, stderr: "unknown command; run `bb skills-mcp status`" };
     },
   });
 }

@@ -59,7 +59,7 @@ export function ThemedDashboard({ src }: { src: string }) {
     <iframe
       ref={frame}
       src={src}
-      title="Skill Gateway"
+      title="Skills MCP"
       onLoad={() => frame.current?.contentWindow?.postMessage(readTheme(), "*")}
       style={{ border: 0, width: "100%", height: "100%", display: "block", background: "transparent" }}
     />

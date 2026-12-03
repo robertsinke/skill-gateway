@@ -23,7 +23,7 @@ const HISTORY = 4;
 const ANCHOR = '[aria-label^="Context window"]';
 
 const relay = (thread: string) =>
-  `/api/v1/plugins/skill-gateway/http/api?path=${encodeURIComponent(`/api/injection?thread=${thread}&limit=${HISTORY}`)}`;
+  `/api/v1/plugins/skills-mcp/http/api?path=${encodeURIComponent(`/api/injection?thread=${thread}&limit=${HISTORY}`)}`;
 
 /** The context ring's row, measured; `null` when this thread has no composer. */
 function useRingRow() {

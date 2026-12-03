@@ -12,8 +12,8 @@ import { execFileSync } from "node:child_process";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { SKILL_MENTION_MARKER } from "../bb-plugin/skill-mention.ts";
 
-const ROUTE = "/api/v1/plugins/skill-gateway/http/select";
-const PLUGIN_ID = "skill-gateway";
+const ROUTE = "/api/v1/plugins/skills-mcp/http/select";
+const PLUGIN_ID = "skills-mcp";
 const TIMEOUT_MS = 10_000;
 
 export type BbSelection = {
@@ -37,7 +37,7 @@ export function resolveTarget(options: Options = {}): { url: string; token: stri
     try {
       token = execFileSync("bb", ["plugin", "token", PLUGIN_ID], { encoding: "utf8", timeout: 5_000 }).trim() || null;
     } catch {
-      token = process.env.BB_PLUGIN_SKILL_GATEWAY_TOKEN?.trim() || null;
+      token = process.env.BB_PLUGIN_SKILLS_MCP_TOKEN?.trim() || null;
     }
   }
   return { url, token };
@@ -73,7 +73,7 @@ export default function jevViaBb(pi: ExtensionAPI, options: Options & { enabledB
   pi.registerFlag("jev-via-bb", {
     type: "boolean",
     default: options.enabledByDefault ?? false,
-    description: "Let the BB skill-gateway plugin add one ignorable skill tag per message. Pi keeps its skill roster",
+    description: "Let the BB skills-mcp plugin add one ignorable skill tag per message. Pi keeps its skill roster",
   });
 
   const off = (ctx: ExtensionContext) => ctx.ui.setStatus("skill-gateway-bb", "BB selection: off");
