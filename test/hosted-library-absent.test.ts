@@ -8,7 +8,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { z } from "zod";
 import { createSkillMentionProvider } from "../bb-plugin/skill-mention.ts";
+import { listSkillEntries, readSkillText } from "../src/skills-extension.ts";
 import { resolveHostedSelection } from "../extensions/skill-gateway.ts";
 import { HostedCatalogError, listHostedSkills } from "../src/hosted-catalog.ts";
 import { libraryDir } from "../src/scan.ts";
@@ -17,14 +19,11 @@ const BODY = "---\nname: roma\ndescription: Tasks over MCP\n---\n\nDo the hosted
 
 async function fixtureServer(): Promise<{ url: string; close: () => Promise<void> }> {
   const mcp = new McpServer({ name: "fixture-skills", version: "0.0.0" });
-  mcp.registerTool("list_skills", { description: "List skills" }, async () => ({
-    content: [{ type: "text", text: "roma" }],
-    structuredContent: { result: [{ name: "roma", description: "Tasks over MCP" }] },
+  const uri = "skill://agents/roma/SKILL.md";
+  mcp.server.setRequestHandler(z.object({ method: z.literal("skills/list"), params: z.object({}).passthrough().optional() }), async () => ({
+    skills: [{ uri, frontmatter: { name: "roma", description: "Tasks over MCP" }, resources: [] }],
   }));
-  mcp.registerTool("load_skill", { description: "Load one skill" }, async () => ({
-    content: [{ type: "text", text: BODY }],
-    structuredContent: { result: "Do the hosted work." },
-  }));
+  mcp.registerResource("roma", uri, { mimeType: "text/markdown" }, async () => ({ contents: [{ uri, mimeType: "text/markdown", text: BODY }] }));
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => "fixture-session" });
   await mcp.connect(transport);
   const server = createServer(async (request, response) => {
@@ -65,18 +64,15 @@ describe("hosted skills with no legacy library", () => {
     try {
       assert.equal(existsSync(libraryDir(home)), false);
       const skills = await listHostedSkills(listed.url);
-      assert.deepEqual(skills, [{ name: "roma", description: "Tasks over MCP" }]);
+      assert.deepEqual(skills, [{ name: "roma", description: "Tasks over MCP", uri: "skill://agents/roma/SKILL.md" }]);
       await client.connect(new StreamableHTTPClientTransport(new URL(loaded.url)));
-      const selection = await resolveHostedSelection(client, "roma", "\\roma today", { name: "roma", start: 0, end: 5 });
+      const selection = await resolveHostedSelection(client, skills[0]!, "\\roma today", { name: "roma", start: 0, end: 5 });
       assert.equal(selection.includes("Selected skill: roma"), true);
       assert.equal(selection.includes("Do the hosted work."), true);
-      const provider = createSkillMentionProvider(async (name, args) => {
-        const result: unknown = await client.callTool({ name, arguments: args });
-        const record = result && typeof result === "object" ? result as { isError?: boolean; content?: { type?: string; text?: string }[]; structuredContent?: unknown } : {};
-        return { isError: record.isError === true, content: record.content, structuredContent: record.structuredContent };
-      });
-      assert.deepEqual(await provider.search({ query: "roma" }), [{ id: "roma", title: "roma", subtitle: "Tasks over MCP" }]);
-      const resolved = await provider.resolve("roma");
+      const provider = createSkillMentionProvider({ list: () => listSkillEntries(client), read: (uri) => readSkillText(client, uri) });
+      const found = await provider.search({ query: "roma" });
+      assert.deepEqual(found, [{ id: encodeURIComponent("skill://agents/roma/SKILL.md"), title: "roma", subtitle: "Tasks over MCP" }]);
+      const resolved = await provider.resolve(found[0]!.id);
       assert.equal(resolved.context.includes("Do the hosted work."), true);
       assert.equal(existsSync(libraryDir(home)), false);
       await assert.rejects(

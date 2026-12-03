@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import extension, { CATALOG_LOADING_STATUS, NATIVE_DISCOVERY_STATUS, applyBackslashCompletion, fixedHeightAutocompleteItems, parseSuggestions, resolveHostedSelection } from "../extensions/skill-gateway.ts";
+import extension, { CATALOG_LOADING_STATUS, NATIVE_DISCOVERY_STATUS, applyBackslashCompletion, fixedHeightAutocompleteItems, resolveHostedSelection } from "../extensions/skill-gateway.ts";
 import { promptDigest } from "../src/usage-events.ts";
 
 useFixtureCredentials();
@@ -52,7 +52,7 @@ describe("Pi skill picker extension", () => {
     const commands = new Map<string, { handler: (args: string, ctx: any) => Promise<void> }>();
     let release: ((skills: { name: string; description: string }[]) => void) | undefined;
     let mode: "delay" | "fail" | "ready" = "delay";
-    const hosted = [{ name: "calendar", description: "schedule a meeting" }, { name: "invoice", description: "pay a bill" }];
+    const hosted = [{ name: "calendar", description: "schedule a meeting", uri: "skill://ops/calendar/SKILL.md" }, { name: "invoice", description: "pay a bill", uri: "skill://ops/invoice/SKILL.md" }];
     try {
       extension({
         registerMcpServer() {},
@@ -124,20 +124,15 @@ describe("Pi skill picker extension", () => {
     }
   });
 
-  it("reads hosted skill lists and rejects tool errors", () => {
-    assert.deepEqual(parseSuggestions({ structuredContent: { result: [{ name: "roma", description: "Tasks" }] } }), { results: [{ name: "roma", description: "Tasks" }] });
-    assert.throws(() => parseSuggestions({ isError: true }), /gateway rejected/);
-    assert.throws(() => parseSuggestions({ structuredContent: { result: {} } }), /invalid suggestion/);
-  });
-
-  it("loads selected instructions through hosted MCP and preserves the request", async () => {
+  it("loads selected instructions through resources/read and preserves the request", async () => {
     const calls: unknown[] = [];
-    const client = { async callTool(args: unknown) { calls.push(args); return { structuredContent: { result: "HOSTED ROMA INSTRUCTIONS" } }; } };
-    const result = await resolveHostedSelection(client as never, "roma", "Please use \\roma today", { name: "roma", start: 11, end: 16 });
-    assert.deepEqual(calls, [{ name: "load_skill", arguments: { skill_id: "roma" } }]);
+    const client = { async request(args: unknown) { calls.push(args); return { contents: [{ uri: "skill://agents/roma/SKILL.md", text: "HOSTED ROMA INSTRUCTIONS" }] }; } };
+    const skill = { name: "roma", uri: "skill://agents/roma/SKILL.md" };
+    const result = await resolveHostedSelection(client as never, skill, "Please use \\roma today", { name: "roma", start: 11, end: 16 });
+    assert.deepEqual(calls, [{ method: "resources/read", params: { uri: "skill://agents/roma/SKILL.md" } }]);
     assert.match(result, /HOSTED ROMA INSTRUCTIONS/);
     assert.match(result, /Please use  today/);
-    await assert.rejects(resolveHostedSelection({ async callTool() { return { isError: true }; } } as never, "roma", "\\roma", { name: "roma", start: 0, end: 5 }), /could not load/);
+    await assert.rejects(resolveHostedSelection({ async request() { return { contents: [] }; } } as never, skill, "\\roma", { name: "roma", start: 0, end: 5 }), /no text/);
   });
 
   it("adds one space after a selected skill and preserves existing suffix text", () => {
@@ -192,7 +187,7 @@ describe("Pi skill picker extension", () => {
         registerMcpServer() {},
         registerCommand(name: string, command: { handler: (args: string, ctx: any) => Promise<void> }) { commands.set(name, command); },
         on(event: string, handler: (...args: any[]) => unknown) { handlers.set(event, handler); },
-      } as never, { async listSkills() { return [{ name: "calendar", description: "Calendar skill" }]; } });
+      } as never, { async listSkills() { return [{ name: "calendar", description: "Calendar skill", uri: "skill://ops/calendar/SKILL.md" }]; } });
       const selectionAnswers = ["Yes", "Relevant", "Not relevant"];
       const questions: string[] = [];
       const ctx = {
@@ -279,7 +274,7 @@ describe("Pi skill picker extension", () => {
         registerMcpServer() {},
         registerCommand(name: string, command: { handler: (args: string, ctx: any) => Promise<void> }) { commands.set(name, command); },
         on(event: string, handler: (...args: any[]) => unknown) { handlers.set(event, handler); },
-      } as never, { async listSkills() { return [{ name: "calendar", description: "Calendar skill" }]; } });
+      } as never, { async listSkills() { return [{ name: "calendar", description: "Calendar skill", uri: "skill://ops/calendar/SKILL.md" }]; } });
       const ctx = {
         hasUI: true,
         mode: "tui",

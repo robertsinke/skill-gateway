@@ -5,6 +5,7 @@ import { readCredentials } from "../src/hosted-credentials.ts";
 import { closeSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { rankHostedSkills, type HostedSkill } from "../src/hosted-catalog.ts";
+import { listSkillEntries, readSkillText } from "../src/skills-extension.ts";
 import { buildSkillGateRequest, SKILL_GATE_THRESHOLD, type GateCandidate } from "../src/skill-gate.ts";
 import { record, userId } from "../src/query-log.ts";
 import { verifiedSkillNames } from "../src/skill-load-hook.ts";
@@ -15,7 +16,7 @@ import { searchSkillUsageTurns, updateSkillUsageFeedback } from "../src/skill-us
 import { findActiveSkillCompletion, parseSkillSelection, replaceSkillSelection, skillCompletions, type SkillSelection } from "../src/picker-contract.ts";
 
 type SuggestionPayload = {
-  results: { name: string; description: string }[];
+  results: HostedSkill[];
 };
 
 const hostedEndpoint = "https://skills.inhouse.works/mcp";
@@ -24,37 +25,10 @@ const controlCharacters = /[\u0000-\u001f\u007f-\u009f]/g;
 const autocompleteItemCount = 20;
 const nonSelectablePrefix = "__skill_gateway_padding__";
 
-export function parseSuggestions(result: unknown): SuggestionPayload {
-  if (!result || typeof result !== "object") throw new Error("gateway returned an invalid suggestion response");
-  const response = result as { isError?: unknown; content?: unknown; structuredContent?: unknown };
-  if (response.isError) {
-    const details = Array.isArray(response.content)
-      ? response.content.map((item: unknown) => item && typeof item === "object" && "text" in item && typeof item.text === "string" ? item.text : "").filter(Boolean).join("\n")
-      : "";
-    throw new Error(details || "gateway rejected skill suggestions");
-  }
-  const data = response.structuredContent as { result?: unknown } | undefined;
-  if (!data || !Array.isArray(data.result)) throw new Error("gateway returned an invalid suggestion response");
-  const results = data.result.filter((item): item is { name: string; description: string } =>
-    Boolean(item) && typeof item.name === "string" && typeof item.description === "string",
-  );
-  return { results };
-}
-
-export function hostedSkillContent(result: unknown): string {
-  if (!result || typeof result !== "object") throw new Error("gateway returned an invalid skill response");
-  const response = result as { isError?: unknown; structuredContent?: { result?: unknown } };
-  if (response.isError || typeof response.structuredContent?.result !== "string" || !response.structuredContent.result.trim()) {
-    throw new Error("gateway could not load the selected skill");
-  }
-  return response.structuredContent.result;
-}
-
-export async function resolveHostedSelection(client: Pick<Client, "callTool">, name: string, text: string, selection: SkillSelection): Promise<string> {
-  const result = await client.callTool({ name: "load_skill", arguments: { skill_id: name } }, undefined, { timeout: 5_000 });
-  const content = hostedSkillContent(result);
+export async function resolveHostedSelection(client: Pick<Client, "request">, skill: Pick<HostedSkill, "name" | "uri">, text: string, selection: SkillSelection): Promise<string> {
+  const content = await readSkillText(client, skill.uri, { timeout: 5_000 });
   const request = replaceSkillSelection(text, selection, "").trim();
-  return `<!-- skill-gateway-selected-skill -->\nSelected skill: ${name}\n\n${content}${request ? `\n\nUser request:\n${request}` : ""}`;
+  return `<!-- skill-gateway-selected-skill -->\nSelected skill: ${skill.name}\n\n${content}${request ? `\n\nUser request:\n${request}` : ""}`;
 }
 
 function failureMessage(error: unknown): string {
@@ -614,10 +588,9 @@ export default function (pi: ExtensionAPI, dependencies?: { listSkills?: () => P
     hostedCatalogError = undefined;
     const run = (async () => {
       try {
-        const result = dependencies?.listSkills
-          ? { structuredContent: { result: await dependencies.listSkills() } }
-          : await (await getClient()).callTool({ name: "list_skills", arguments: {} }, undefined, { timeout: 5_000 });
-        const skills = parseSuggestions(result).results;
+        const skills = dependencies?.listSkills
+          ? await dependencies.listSkills()
+          : await listSkillEntries(await getClient(), { timeout: 5_000 });
         if (skills.length === 0) throw new Error(`Hosted skill catalog from ${endpoint} returned no skills.`);
         hostedSkills = skills;
         hostedCatalogError = undefined;
@@ -662,11 +635,7 @@ export default function (pi: ExtensionAPI, dependencies?: { listSkills?: () => P
 
   const suggest = async (query: string, signal?: AbortSignal): Promise<SuggestionPayload["results"]> => {
     const client = await getClient();
-    const result = await client.callTool({
-      name: "list_skills",
-      arguments: {},
-    }, undefined, { signal, timeout: 5_000 });
-    const skills = parseSuggestions(result).results;
+    const skills = await listSkillEntries(client, { signal, timeout: 5_000 });
     if (skills.length > 0) {
       hostedSkills = skills;
       hostedCatalogError = undefined;
@@ -787,7 +756,7 @@ export default function (pi: ExtensionAPI, dependencies?: { listSkills?: () => P
         if (ctx.hasUI) ctx.ui.notify("Skill names must be 200 characters or fewer.", "error");
         return { action: "handled" };
       }
-      const transformedText = await resolveHostedSelection(await getClient(), exact.name, text, selection);
+      const transformedText = await resolveHostedSelection(await getClient(), exact, text, selection);
       if (behavior) queueInput(text, transformedText, behavior, ctx);
       return { action: "transform", text: transformedText, images: event.images };
     } catch (error) {
