@@ -8,7 +8,7 @@
     "bbPluginSdk": ">=0.6.94"
   },
   "bb": {
-    "name": "Skill Gateway",
+    "name": "Skills MCP",
     "description": "Owns per-message skill selection: hosted Inhouse skills MCP. Hosts keep their skill roster and receive one ignorable tag.",
     "branding": {
       "icon": "Target"

@@ -1,4 +1,4 @@
-# Skill Gateway
+# Skills MCP plugin
 
 Local skill discovery for agents that need to search a private skill library without publishing that library.
 
